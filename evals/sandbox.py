@@ -2,10 +2,11 @@
 
 sandbox() copies the checkout into a temp folder as that sandbox's ~/.kip/kip, makes a fixture git repo, and
 installs Kip into it at project scope, with KIP_HOME and KIP_RECEIPTS_DIR in the sandbox so the run's session log
-and kip.db stay there. The fixture's CLAUDE.md tells the agent where ~/.kip is, since skills name that path.
-claude() runs `claude -p` in it with user settings, plugins and MCP servers left out; it signs in with the user's
-CLI login (`claude` then `/login`, once) or ANTHROPIC_API_KEY. In -p the question tool isn't offered, so a prompt
-carries the answers a skill would ask for.
+and kip.db stay there. HOME is the sandbox too, so a shell's ~/.kip (the path skills name) is its copy;
+CLAUDE_CONFIG_DIR keeps the user's ~/.claude for the login, and the fixture's CLAUDE.md names the folder for tools
+that read ~ as the user's own (Windows file tools, PowerShell). claude() runs `claude -p` in it with user settings,
+plugins and MCP servers left out; it signs in with the user's CLI login (`claude` then `/login`, once) or
+ANTHROPIC_API_KEY. In -p the question tool isn't offered, so a prompt carries the answers a skill would ask for.
 
   python evals/sandbox.py check   # spends a few cents: proves the isolation this file promises
 
@@ -24,7 +25,13 @@ from pathlib import Path
 CHECKOUT = Path(__file__).resolve().parent.parent
 HOST = ("CLAUDE", "ANTHROPIC_", "USE_LOCAL_OAUTH", "USE_STAGING_OAUTH")  # a parent session's own; a child must not reuse them
 KEEP = {"CLAUDE_CODE_GIT_BASH_PATH", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}
-GIT = ["git", "-c", "user.name=eval", "-c", "user.email=eval@example.invalid", "-c", "core.autocrlf=false"]
+
+
+def write(path, text):
+    """Write text with LF line endings on every OS, as a fixture's committed files have."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
 
 
 def sandbox(fixture=None, files=None):
@@ -46,16 +53,17 @@ def sandbox(fixture=None, files=None):
                  f"Kip is installed for this repo at {home.as_posix()}: wherever a skill or rule says ~/.kip, use "
                  f"{home.as_posix()} instead. Python is {Path(sys.executable).as_posix()}.\n")
     for path, text in {**(files or {}), "CLAUDE.md": claude_md}.items():
-        (repo / path).parent.mkdir(parents=True, exist_ok=True)
-        (repo / path).write_text(text, encoding="utf-8")
+        write(repo / path, text)
+    write(box / ".gitconfig", "[user]\n\tname = eval\n\temail = eval@example.invalid\n[core]\n\tautocrlf = false\n")
     env = {k: v for k, v in os.environ.items() if k in KEEP or not k.startswith(HOST)}
-    env.update(KIP_HOME=str(home), KIP_RECEIPTS_DIR=str(box / "receipts"), KIP_DASHBOARD="0", KIP_APP="0",
+    env.update(HOME=str(box), CLAUDE_CONFIG_DIR=os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude"),
+               KIP_HOME=str(home), KIP_RECEIPTS_DIR=str(box / "receipts"), KIP_DASHBOARD="0", KIP_APP="0",
                KIP_GIT_HOOKS="0", PYTHONIOENCODING="utf-8")
-    subprocess.run(GIT + ["init", "-q", "-b", "main"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, env=env, check=True)
     subprocess.run([sys.executable, str(kip / "kip.py"), "install", "--project", "--host", "claude-code"],
                    cwd=repo, env=env, check=True, capture_output=True)
     for cmd in (["add", "."], ["commit", "-qm", "fixture"]):  # Kip's install too, so a diff shows only the agent's work
-        subprocess.run(GIT + cmd, cwd=repo, env=env, check=True)
+        subprocess.run(["git", *cmd], cwd=repo, env=env, check=True)
     return box, repo, env
 
 
@@ -80,14 +88,19 @@ def mentions(folder, needle):
                for line in f.read_text(encoding="utf-8", errors="replace").splitlines())
 
 
-def ran_users_kip(msgs, home):
-    """The shell commands in a run's messages that ran home's receipt.py or kip.py (by ~ or its full path), not
-    just named them."""
-    tail = home.as_posix().split(":", 1)[-1].lower()  # /users/<me>/.kip, also as Git Bash writes it (/c/users/...)
-    ran = re.compile(rf"python[\w.]*['\"]?\s+['\"]?(~|\S*{re.escape(tail)})/\S*(receipt|kip)\.py")
-    shells = [str(b["input"].get("command")) for m in msgs if m.get("type") == "assistant"
-              for b in m["message"]["content"] if b.get("type") == "tool_use" and b["name"] in ("Bash", "PowerShell")]
-    return [s for s in shells if ran.search(s.replace("\\", "/").lower())]
+def commands(msgs):
+    """(tool, command) for each shell call in a run's messages, whole (the session log keeps 200 characters)."""
+    return [(b["name"], str(b["input"].get("command"))) for m in msgs if m.get("type") == "assistant"
+            for b in m["message"]["content"] if b.get("type") == "tool_use" and b["name"] in ("Bash", "PowerShell")]
+
+
+def users_kip(msgs, home):
+    """The shell commands in a run's messages that name the user's own receipt.py or kip.py under `home` (their
+    ~/.kip): by its full path, or in PowerShell, whose ~ stays the user's, by ~ or $HOME too."""
+    tail = re.escape(home.as_posix().split(":", 1)[-1].lower())  # /users/<me>/.kip, also as Git Bash writes it
+    named = {"Bash": re.compile(rf"{tail}/\S*(receipt|kip)\.py"),
+             "PowerShell": re.compile(rf"({tail}|~|\$home|\$env:userprofile)/\S*(receipt|kip)\.py")}
+    return [c for tool, c in commands(msgs) if named[tool].search(c.replace("\\", "/").lower())]
 
 
 def check():
@@ -121,9 +134,9 @@ def check():
     leaked = db.exists() and sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True).execute(
         "select count(*) from claims where json_extract(data, '$.session') = ?", (sid,)).fetchone()[0]
     assert not leaked, f"session {sid} wrote {leaked} claims to {db}"
-    strays = ran_users_kip(msgs, real)
-    assert not strays, f"the run ran the user's Kip, not the sandbox's: {strays[0]}"
-    print(f"ok  session {sid}: {units} unit claims and its events in the sandbox, its receipt.py the sandbox's, "
+    strays = users_kip(msgs, real)
+    assert not strays, f"the run reached the user's Kip, not the sandbox's: {strays[0]}"
+    print(f"ok  session {sid}: {units} unit claims and its events in the sandbox, its Kip the sandbox's, "
           f"none in {real}")
 
 

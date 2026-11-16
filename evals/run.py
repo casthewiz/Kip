@@ -5,9 +5,10 @@ case's pass rate and write every trial's failures to --out.
   python evals/run.py kip-decompose --trials 1 --model claude-haiku-5-5
   python evals/run.py --stub good              # no model: each case's canned good outcome (bad: its bad one)
 
-A case is a folder with case.py and, optionally, fixture/ (the repo the agent starts in). case.py has PROMPT, and
-grade(o), which yields a line for each way the outcome falls short (none is a pass); good(o) and bad(o) act out an
-outcome grade() passes and one it fails, for test_evals.py. `o` is a graders.Outcome. Exit 1 if any trial failed.
+A case is a folder with case.py and, optionally, fixture/ (the repo the agent starts in, committed on main). case.py
+has PROMPT, and grade(o), which yields a line for each way the outcome falls short (none is a pass); good(o) and
+bad(o) act out an outcome grade() passes and one it fails, for test_evals.py; an optional setup(o) runs before
+either or the agent (say, to commit a feature branch). `o` is a graders.Outcome. Exit 1 if any trial failed.
 """
 import argparse
 import importlib.util
@@ -51,12 +52,15 @@ def trial(case, a):
     m = load(case)
     box, repo, env = sandbox.sandbox(case / "fixture" if (case / "fixture").is_dir() else None)
     try:
+        o = Outcome(box, repo, env)
+        if hasattr(m, "setup"):
+            m.setup(o)
         if a.stub:
-            o = Outcome(box, repo, env)
             getattr(m, a.stub)(o)
         else:
             args = ["--max-budget-usd", str(a.budget)] + (["--model", a.model] if a.model else [])
             o = Outcome(box, repo, env, sandbox.claude(repo, env, m.PROMPT, *args, timeout=a.timeout))
+            (box / "transcript.jsonl").write_text("".join(json.dumps(m) + "\n" for m in o.msgs), encoding="utf-8")
         failures = list(m.grade(o))
     except Exception as e:  # a run that errors fails the trial; the rest still run
         failures = [f"{type(e).__name__}: {e}"]
@@ -74,7 +78,7 @@ def main(argv=None):
     p.add_argument("--budget", type=float, default=2, help="claude --max-budget-usd, per trial")
     p.add_argument("--timeout", type=int, default=900, help="seconds per trial")
     p.add_argument("--stub", choices=("good", "bad"), help="act out each case's canned outcome instead of a model")
-    p.add_argument("--keep", action="store_true", help="keep each trial's sandbox to look at")
+    p.add_argument("--keep", action="store_true", help="keep each trial's sandbox (and its transcript.jsonl) to look at")
     p.add_argument("--out", type=Path, default=EVALS / "results.json")
     a = p.parse_args(argv)
     found = cases(a.only)

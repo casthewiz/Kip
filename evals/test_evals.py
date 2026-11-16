@@ -19,25 +19,31 @@ def check_sandbox():
         settings = (repo / ".claude" / "settings.json").read_text(encoding="utf-8")
         assert str(home / "kip" / "skills").replace("\\", "\\\\") in settings, "hooks don't run the sandbox's receipt.py"
         assert env["KIP_HOME"] == str(home) and env["KIP_RECEIPTS_DIR"] == str(box / "receipts")
-        assert not [k for k in env if k.startswith(sandbox.HOST) and k not in sandbox.KEEP]
+        assert env["HOME"] == str(box) and env["CLAUDE_CONFIG_DIR"], "a shell's ~ isn't the sandbox, or the login is lost"
+        assert not [k for k in env if k.startswith(sandbox.HOST) and k not in sandbox.KEEP | {"CLAUDE_CONFIG_DIR"}]
         o = Outcome(box, repo, env)
+        code, out = o.sh("git", "config", "--global", "--show-origin", "user.name")  # git reads ~ from HOME, as a shell does
+        assert code == 0 and "eval" in out and box.name in out, out
         assert o.changed() == [], "Kip's install shows in the fixture's diff"
     finally:
         run.remove(box)
     assert not box.exists()
 
 
-def check_ran_users_kip():
+def check_users_kip():
     home = Path("C:/Users/me/.kip")
     def shell(cmd, tool="Bash"):
         return {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": tool, "input": {"command": cmd}}]}}
-    ran = [shell("python3 ~/.kip/skills/kip-receipts/receipt.py init"),
-           shell('"C:/x/python.exe" /c/Users/me/.kip/kip/kip.py doctor'),
-           shell("& C:\\x\\python.exe C:\\Users\\me\\.kip\\skills\\kip-receipts\\receipt.py claim a", "PowerShell")]
-    not_ran = [shell("ls ~/.kip/skills/kip-receipts/receipt.py"), shell("cat ~/.kip/kip/kip.py"),
-               shell("C:/x/python.exe C:/Users/me/AppData/Local/Temp/kip-eval-a/.kip/skills/kip-receipts/receipt.py init")]
-    assert len(sandbox.ran_users_kip(ran, home)) == len(ran)
-    assert sandbox.ran_users_kip(not_ran, home) == []
+    users = [shell('"C:/x/python.exe" /c/Users/me/.kip/kip/kip.py doctor'),
+             shell("P=C:/x/python.exe; $P C:/Users/me/.kip/skills/kip-receipts/receipt.py init"),
+             shell("ls /c/Users/me/.kip/skills/kip-receipts/receipt.py"),
+             shell("& C:\\x\\python.exe C:\\Users\\me\\.kip\\skills\\kip-receipts\\receipt.py claim a", "PowerShell"),
+             shell("python ~/.kip/skills/kip-receipts/receipt.py sinks", "PowerShell")]
+    sandboxes = [shell("python3 ~/.kip/skills/kip-receipts/receipt.py init"),  # a shell's ~ is the sandbox
+                 shell("cat ~/.kip/kip/kip.py"),
+                 shell("C:/x/python.exe C:/Users/me/AppData/Local/Temp/kip-eval-a/.kip/skills/kip-receipts/receipt.py init")]
+    assert len(sandbox.users_kip(users, home)) == len(users), sandbox.users_kip(users, home)
+    assert sandbox.users_kip(sandboxes, home) == []
 
 
 def check_outcome():
@@ -50,14 +56,18 @@ def check_outcome():
         o.event("Edit", "a.py")
         other = Outcome(box, repo, env)
         other.event("Skill", "kip-objection")  # another session's call isn't this one's
-        assert [t for t, _ in o.tools()] == ["Skill", "Read", "Edit"]
+        assert [t for t, _ in o.tools()] == ["Skill", "Read", "Edit"] and o.commands() == []
         assert o.skills() == {"kip-decompose", "kip-messy-bun"}
         o.receipt("init", "--level", "full")
         o.receipt("claim", "one", "--unit", "1")
         o.receipt("claim", "tidy", "--stage", "tidy")
         assert [(c["text"], c["unit"], c["stage"]) for c in o.claims()] == [("one", "1", None), ("tidy", None, "tidy")]
+        long = "cd x && cat > probe.py <<'EOF'\n" + "# padding\n" * 30 + "EOF\npython probe.py"
+        o.event("Bash", long)
+        assert o.tools()[-1][1] == long[:200] and o.commands()[-1] == ("Bash", long), "graders lose a long command"
         o.write("a.py", "x = 2\n")
         o.write("b.py", "y = 1\n")
+        assert b"\r" not in (repo / "a.py").read_bytes(), "o.write wrote CRLF"
         assert o.changed() == ["a.py", "b.py"] and "+x = 2" in o.diff()
         assert o.sh(sys.executable, "-c", "import a; print(a.x)") == (0, "2\n")
     finally:
@@ -87,7 +97,7 @@ def check_cases():
 
 if __name__ == "__main__":
     check_sandbox()
-    check_ran_users_kip()
+    check_users_kip()
     check_outcome()
     check_cases()
     print("evals: all checks passed")
