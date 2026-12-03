@@ -136,7 +136,8 @@ def main():
             node_path = f"{kip.KIP_HOME / 'node_modules'}{os.pathsep}{HERE.parents[1]}"
             cmd = [sys.executable, str(Path(__file__).resolve()), "--exec", "--viewports", vp_json,
                    f"BASE_URL={a.url}", f"KIP_LEVEL={level}", f"KIP_SPECS={spec.parent}", f"KIP_OUT={out}",
-                   f"NODE_PATH={node_path}", "--", *pw, "test", str(spec), "--config", str(CONFIG), f"--project={vp}"]
+                   # Playwright reads the spec as a regex, where a Windows path's \ escapes; forward slashes match.
+                   f"NODE_PATH={node_path}", "--", *pw, "test", spec.as_posix(), "--config", str(CONFIG), f"--project={vp}"]
             r = subprocess.run([sys.executable, str(RECEIPT), "run", a.claim, *run_args,
                                 *(["--red"] if a.red else []), "--collect", out,
                                 "--label", f"desktest {vp} {a.url}", "--", *cmd],

@@ -482,7 +482,7 @@ def main():
         outside.write_text("// project spec\n")
         sh(sys.executable, str(DESKTEST), "c1", "https://staging.example.test", str(outside), "--viewports", "mobile",
            extra_env={"KIP_PLAYWRIGHT": str(pw)})
-        assert str(outside.resolve()) in run_json(remote)["claims"][0]["evidence"][-1]["command"]
+        assert outside.resolve().as_posix() in run_json(remote)["claims"][0]["evidence"][-1]["command"]
         (remote / snap).write_text("// tampered\n")
         assert f"hash mismatch for {snap}" in rc("render", "--run", str(remote), ok=False)
 
