@@ -46,7 +46,7 @@ def remove(box):
 def sandbox(fixture=None, files=None):
     """A temp folder holding a copy of this checkout and a fixture repo, committed on main with Kip installed: the
     `fixture` folder's files, then `files` ({path: text}). Returns (box, repo, env)."""
-    box = Path(tempfile.mkdtemp(prefix="kip-eval-"))
+    box = Path(tempfile.mkdtemp(prefix="kip-eval-")).resolve()  # kip.py resolves its paths; a runner's 8.3 TEMP must match
     home, repo = box / ".kip", box / "repo"
     kip = home / "kip"
     kip.mkdir(parents=True)
