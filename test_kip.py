@@ -593,8 +593,11 @@ def main():
         assert "unknown host nope" in kip("install", "--host", "nope", ok=False)
         # Setup a person still has to do: listed with its command, in doctor too, until skipped.
         out = kip("setup")
-        assert "playwright: Playwright for desk tests" in out and "setup.sh" in out, out
-        assert "playwright     missing" in kip("doctor") and "→ bash" in kip("doctor")
+        script, shell = ("setup.ps1", "→ powershell") if os.name == "nt" else ("setup.sh", "→ bash")
+        assert "playwright: Playwright for desk tests" in out and script in out, out
+        assert "playwright     missing" in kip("doctor") and shell in kip("doctor")
+        assert kip_py.setup_run({"run": "a", "run_windows": "b"}) == ("b" if os.name == "nt" else "a")
+        assert kip_py.setup_run({"run": "a"}) == "a"
         assert "skipped playwright" in kip("setup", "--skip", "playwright")
         assert "playwright" not in kip("setup") + kip("doctor").split("setup\n")[-1]
         # Git hooks re-run install; someone else's hook is left alone, and uninstall takes only Kip's.

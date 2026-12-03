@@ -9,7 +9,7 @@ server, a preview deploy, staging, prod. It doesn't matter who built it.
 ## Requires
 1. A URL for the site under test. For local code, the project's dev-server
    command (`package.json` scripts, launch config) started first.
-2. Playwright: Kip's install in `~/.kip` (`sh playwright/setup.sh` once,
+2. Playwright: Kip's install in `~/.kip` (`sh playwright/setup.sh`, or `setup.ps1` on Windows, once
    after the user agrees to the download), or the project's own Playwright
    if the claim is about its existing e2e suite.
 

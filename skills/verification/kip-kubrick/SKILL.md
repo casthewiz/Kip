@@ -24,8 +24,9 @@ proved. Kubrick makes captures; [kip-receipts](../kip-receipts/SKILL.md)
 records and publishes them.
 
 Playwright runs from `~/.kip` on Kip's pinned Node: run
-`bash ~/.kip/skills/kip-receipts/playwright/setup.sh` once, after the user
-agrees to the download.
+`bash ~/.kip/skills/kip-receipts/playwright/setup.sh` once (on Windows,
+`powershell -ExecutionPolicy Bypass -File $HOME/.kip/skills/kip-receipts/playwright/setup.ps1`),
+after the user agrees to the download.
 
 ```bash
 K=~/.kip/skills/kip-kubrick

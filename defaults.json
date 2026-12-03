@@ -110,7 +110,8 @@
     "playwright": {
       "about": "Playwright for desk tests (downloads about 150 MB)",
       "requires": {"file": ["~/.kip/node_modules/@playwright/test/cli.js"]},
-      "run": "bash ~/.kip/skills/kip-receipts/playwright/setup.sh"
+      "run": "bash ~/.kip/skills/kip-receipts/playwright/setup.sh",
+      "run_windows": "powershell -ExecutionPolicy Bypass -File $HOME/.kip/skills/kip-receipts/playwright/setup.ps1"
     }
   }
 }

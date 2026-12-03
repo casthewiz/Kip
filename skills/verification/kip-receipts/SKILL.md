@@ -94,7 +94,7 @@ python3 ~/.kip/skills/kip-receipts/playwright/desktest.py c1 https://staging.exa
 ```
 
 Playwright lives in `~/.kip`, not in the project, so this works on any site.
-If it isn't installed, ask before running `playwright/setup.sh`: it downloads
+If it isn't installed, ask before running `playwright/setup.sh` (`setup.ps1` on Windows): it downloads
 `@playwright/test` from npm and a Chromium build (about 150 MB) unless one is
 already cached.
 

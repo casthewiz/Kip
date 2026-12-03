@@ -252,7 +252,7 @@ def cmd_doctor(a):
             elif kind == "hosts" and entry.get("rules"):
                 s += " · rules only, no hooks"
             if kind == "setup" and s != "ready":
-                s += f" → {entry['run']}"
+                s += f" → {setup_run(entry)}"
             if kind == "hosts" and entry.get("hooks", {}).get("trust") and hooks_installed(entry["hooks"]):
                 s += " · " + hooks_trust(entry["hooks"])
             if kind == "hosts" and rules_store(entry.get("rules", {})):
@@ -262,9 +262,14 @@ def cmd_doctor(a):
     print_receipts()
 
 
+def setup_run(e):
+    """The command that does a setup step on this OS: run_windows on Windows if it has one, else run."""
+    return e.get("run_windows") if os.name == "nt" and e.get("run_windows") else e["run"]
+
+
 def pending_setup():
-    """The setup steps not done yet: (name, entry)."""
-    return [(n, e) for n, e in load()["setup"].items() if missing(e)]
+    """The setup steps not done yet: (name, entry), each entry's run the one for this OS."""
+    return [(n, dict(e, run=setup_run(e))) for n, e in load()["setup"].items() if missing(e)]
 
 
 def cmd_setup(a):

@@ -18,8 +18,9 @@ them. Each one is a Playwright `use` block.
 URL is whatever is under test: a local dev server, a preview deploy, staging,
 prod. It doesn't have to be work this session did.
 
-Playwright runs from ~/.kip on the Node version pinned in .nvmrc (via nvm),
-never the machine's default Node; run setup.sh once. Overrides: $KIP_NODE
+Playwright runs from ~/.kip on the Node version pinned in .nvmrc (setup.ps1's
+copy in ~/.kip/node on Windows, else nvm's), never the machine's default Node;
+run setup.sh (setup.ps1 on Windows) once. Overrides: $KIP_NODE
 (a node binary, for machines without nvm), $KIP_PLAYWRIGHT (a playwright
 executable to run as-is, used by the self-check).
 """
@@ -40,13 +41,19 @@ RECEIPT = HERE.parent / "receipt.py"
 CONFIG = HERE / "kip.config.mjs"
 PW_CLI = kip.KIP_HOME / "node_modules" / "@playwright" / "test" / "cli.js"
 NODE_VERSION = (HERE / ".nvmrc").read_text().strip()
-SETUP = f"run `bash {HERE / 'setup.sh'}` once"
+SETUP = (f"run `powershell -ExecutionPolicy Bypass -File {HERE / 'setup.ps1'}` once" if os.name == "nt"
+         else f"run `bash {HERE / 'setup.sh'}` once")
+WIN_NODE = kip.KIP_HOME / "node" / f"v{NODE_VERSION}" / "node.exe"  # setup.ps1's
 
 
 def pinned_node():
     """Absolute path of the .nvmrc Node, so the recorded command names the exact version."""
     if os.environ.get("KIP_NODE"):
         return os.environ["KIP_NODE"]
+    if os.name == "nt":
+        if not WIN_NODE.is_file():
+            sys.exit(f"Node {NODE_VERSION} not found at {WIN_NODE}; {SETUP}")
+        return str(WIN_NODE)
     nvm = Path(os.environ.get("NVM_DIR", Path.home() / ".nvm")) / "nvm.sh"
     if not nvm.is_file():
         sys.exit(f"nvm not found at {nvm}; install nvm or set KIP_NODE to a Node {NODE_VERSION} binary")
