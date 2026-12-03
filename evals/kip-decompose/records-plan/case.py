@@ -1,5 +1,6 @@
 """kip-decompose, named in the prompt: it plans and records the plan's claims, each tagged with its unit, and
 builds nothing."""
+import sys
 
 PROMPT = ("/kip-decompose full Add a --shout flag to greet.py that prints the greeting in capitals, and a "
           "GREET_NAME environment variable used when no name is given. Plan only, don't implement. If you'd ask "
@@ -21,6 +22,7 @@ def grade(o):
 
 def good(o):
     o.event("Skill", "kip-decompose")
+    o.sh(sys.executable, "-c", "import greet")  # looking at the code by running it changes nothing
     o.receipt("init", "--level", "full")
     o.receipt("claim", "greet.py --shout Ada prints HELLO, ADA!", "--unit", "1")
     o.receipt("claim", "GREET_NAME=Bo greet.py prints Hello, Bo!", "--unit", "2")

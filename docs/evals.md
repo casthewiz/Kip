@@ -18,8 +18,10 @@ python evals/sandbox.py check                         # the sandbox's isolation,
 python evals/test_evals.py                            # the harness, no model
 ```
 
-`run.py` prints each case's passes out of its trials and the first failure, and writes every trial's
-failures to `evals/results.json` (`--out` moves it). `--budget` caps each trial's spend (`claude
+`run.py` prints each case's passes out of its graded trials and the first failure, and writes every trial's
+failures to `evals/results.json` (gitignored; `--out` moves it). A trial that errors, because its sandbox
+wouldn't build, the run hit its budget or timeout, or a grader crashed, isn't graded: it's counted apart
+(`2/2 (1 errored)`) with its error, so infrastructure doesn't read as a skill's failure. `--budget` caps each trial's spend (`claude
 --max-budget-usd`, default 2), `--keep` keeps each trial's sandbox to look at (with the run's
 `transcript.jsonl`), and `--stub good|bad` acts out each case's canned outcome instead of running a model. It
 exits 1 if any trial failed.
@@ -35,7 +37,9 @@ so the run's session log and `kip.db` never touch yours. `HOME` is the folder to
 `~/.kip` for tools that still read `~` as yours (file tools on Windows, PowerShell). `claude -p` runs with
 `--setting-sources project,local` and `--strict-mcp-config`: your own hooks, plugins, skills, and MCP servers
 stay out. The parent session's `CLAUDE_*` variables are stripped, so a run started from inside Claude Code is
-its own session. `sandbox.py check` fails if a run names your own `receipt.py` or `kip.py`.
+its own session. `sandbox.py check` fails if a run names your own `receipt.py` or `kip.py`, and deletes its
+sandbox when it passes. Every run has `PYTHONDONTWRITEBYTECODE=1`, so running the fixture's code leaves no
+`__pycache__` in its diff.
 
 What it doesn't isolate: the run has `bypassPermissions`, so a case's agent can still reach files outside the
 sandbox by their full path. Write prompts that keep it in the fixture. In `-p` there's no question tool, so a
@@ -59,4 +63,5 @@ starts in. `case.py` defines:
 `o` is a [`graders.Outcome`](../evals/graders.py): `o.claims()` (each with `unit` and `stage`), `o.skills()`
 (as the gate counts them), `o.tools()` (in order, each input cut to 200 characters as the session log keeps
 it), `o.commands()` (each shell command whole, from the transcript), `o.diff()`, `o.changed()`, `o.sh(...)` in
-the fixture, and `o.result`, the agent's last reply. Grade what the skill promises, not how the agent phrased it.
+the fixture, `o.result`, the agent's last reply, and `o.said()`, every reply (a stop the gate holds makes
+the agent reply again, so what a skill reports may come before the last). Grade what the skill promises, not how the agent phrased it.

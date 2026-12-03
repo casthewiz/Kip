@@ -13,9 +13,6 @@ either or the agent (say, to commit a feature branch). `o` is a graders.Outcome.
 import argparse
 import importlib.util
 import json
-import os
-import shutil
-import stat
 import sys
 import time
 from pathlib import Path
@@ -40,18 +37,13 @@ def load(case):
     return m
 
 
-def remove(box):
-    def retry(func, path, _):  # git's read-only objects, and Windows' directory symlinks, which unlink refuses
-        os.chmod(path, stat.S_IWRITE)
-        (os.rmdir if os.path.islink(path) and os.path.isdir(path) else func)(path)
-    shutil.rmtree(box, onerror=retry)
-
-
 def trial(case, a):
-    """One sandboxed run of a case, graded: {"box", "failures"}."""
+    """One sandboxed run of a case: {"box", "failures", "error"}. Failures are the grader's; an error (the sandbox
+    wouldn't build, the run hit its budget or timeout, a grader crashed) means it wasn't graded."""
     m = load(case)
-    box, repo, env = sandbox.sandbox(case / "fixture" if (case / "fixture").is_dir() else None)
+    box = None
     try:
+        box, repo, env = sandbox.sandbox(case / "fixture" if (case / "fixture").is_dir() else None)
         o = Outcome(box, repo, env)
         if hasattr(m, "setup"):
             m.setup(o)
@@ -61,13 +53,12 @@ def trial(case, a):
             args = ["--max-budget-usd", str(a.budget)] + (["--model", a.model] if a.model else [])
             o = Outcome(box, repo, env, sandbox.claude(repo, env, m.PROMPT, *args, timeout=a.timeout))
             (box / "transcript.jsonl").write_text("".join(json.dumps(m) + "\n" for m in o.msgs), encoding="utf-8")
-        failures = list(m.grade(o))
-    except Exception as e:  # a run that errors fails the trial; the rest still run
-        failures = [f"{type(e).__name__}: {e}"]
+        return {"box": str(box), "failures": list(m.grade(o)), "error": None}
+    except Exception as e:  # the rest of the cases still run
+        return {"box": str(box) if box else None, "failures": [], "error": f"{type(e).__name__}: {e}"}
     finally:
-        if not a.keep:
-            remove(box)
-    return {"box": str(box), "failures": failures}
+        if box and not a.keep:
+            sandbox.remove(box)
 
 
 def main(argv=None):
@@ -79,7 +70,7 @@ def main(argv=None):
     p.add_argument("--timeout", type=int, default=900, help="seconds per trial")
     p.add_argument("--stub", choices=("good", "bad"), help="act out each case's canned outcome instead of a model")
     p.add_argument("--keep", action="store_true", help="keep each trial's sandbox (and its transcript.jsonl) to look at")
-    p.add_argument("--out", type=Path, default=EVALS / "results.json")
+    p.add_argument("--out", type=Path, default=EVALS / "results.json", help="default gitignored")
     a = p.parse_args(argv)
     found = cases(a.only)
     if not found:
@@ -87,15 +78,17 @@ def main(argv=None):
     results = {}
     for case in found:
         name = case.relative_to(EVALS).as_posix()
-        results[name] = [trial(case, a) for _ in range(a.trials)]
-        passed = sum(not t["failures"] for t in results[name])
-        first = next((t["failures"][0] for t in results[name] if t["failures"]), "")
-        print(f"{name:40} {passed}/{a.trials}  {first}", flush=True)
+        results[name] = ts = [trial(case, a) for _ in range(a.trials)]
+        graded = [t for t in ts if not t["error"]]
+        passed = sum(not t["failures"] for t in graded)
+        errors = f" ({len(ts) - len(graded)} errored)" if len(graded) < len(ts) else ""
+        first = next((t["failures"][0] for t in graded if t["failures"]), next((t["error"] for t in ts if t["error"]), ""))
+        print(f"{name:40} {passed}/{len(graded)}{errors}  {first}", flush=True)
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "model": a.model,
                                  "stub": a.stub, "trials": a.trials, "cases": results}, indent=2) + "\n",
                      encoding="utf-8")
-    return 1 if any(t["failures"] for ts in results.values() for t in ts) else 0
+    return 1 if any(t["failures"] or t["error"] for ts in results.values() for t in ts) else 0
 
 
 if __name__ == "__main__":

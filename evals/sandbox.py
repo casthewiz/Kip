@@ -17,9 +17,11 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 CHECKOUT = Path(__file__).resolve().parent.parent
@@ -32,6 +34,13 @@ def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
+
+
+def remove(box):
+    def retry(func, path, _):  # git's read-only objects, and Windows' directory symlinks, which unlink refuses
+        os.chmod(path, stat.S_IWRITE)
+        (os.rmdir if os.path.islink(path) and os.path.isdir(path) else func)(path)
+    shutil.rmtree(box, onerror=retry)
 
 
 def sandbox(fixture=None, files=None):
@@ -58,7 +67,8 @@ def sandbox(fixture=None, files=None):
     env = {k: v for k, v in os.environ.items() if k in KEEP or not k.startswith(HOST)}
     env.update(HOME=str(box), CLAUDE_CONFIG_DIR=os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude"),
                KIP_HOME=str(home), KIP_RECEIPTS_DIR=str(box / "receipts"), KIP_DASHBOARD="0", KIP_APP="0",
-               KIP_GIT_HOOKS="0", PYTHONIOENCODING="utf-8")
+               KIP_GIT_HOOKS="0", PYTHONIOENCODING="utf-8",
+               PYTHONDONTWRITEBYTECODE="1")  # running the fixture's code mustn't leave __pycache__ in its diff
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, env=env, check=True)
     subprocess.run([sys.executable, str(kip / "kip.py"), "install", "--project", "--host", "claude-code"],
                    cwd=repo, env=env, check=True, capture_output=True)
@@ -125,8 +135,8 @@ def check():
     msgs = claude(repo, env, "/kip-decompose lite make hello.py greet a name passed as its first argument. Record "
                              "the plan's claims as the skill says. Don't implement.", *cheap)
     sid = msgs[0]["session_id"]
-    db = sqlite3.connect(box / "receipts" / "kip.db")
-    units = db.execute("select count(json_extract(data, '$.unit')) from claims").fetchone()[0]
+    with closing(sqlite3.connect(box / "receipts" / "kip.db")) as db:
+        units = db.execute("select count(json_extract(data, '$.unit')) from claims").fetchone()[0]
     assert units, "the run recorded no unit claims in the sandbox kip.db"
     assert mentions(box / "receipts" / "events", sid), "the run's hooks logged nothing in the sandbox"
     assert not mentions(real / "receipts" / "events", sid), f"session {sid} leaked into {real / 'receipts' / 'events'}"
@@ -138,6 +148,7 @@ def check():
     assert not strays, f"the run reached the user's Kip, not the sandbox's: {strays[0]}"
     print(f"ok  session {sid}: {units} unit claims and its events in the sandbox, its Kip the sandbox's, "
           f"none in {real}")
+    remove(box)  # a failed check keeps its sandbox, named in the traceback, to look at
 
 
 if __name__ == "__main__":

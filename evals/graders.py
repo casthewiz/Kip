@@ -41,13 +41,20 @@ class Outcome:
         """(tool, input) for each tool call the hooks logged, in order; a prompt's /skill is logged as a Skill call."""
         return [(e.get("tool"), e.get("input") or "") for e in self.events() if e.get("hook") == "tool"]
 
+    def said(self):
+        """Everything the agent said: each reply, then its last. A ruling can come before a reply the stop gate
+        asked for."""
+        return "\n".join([b["text"] for m in self.msgs if m.get("type") == "assistant"
+                          for b in m["message"]["content"] if b.get("type") == "text"] + [self.result])
+
     def commands(self):
         """(tool, command) for each Bash or PowerShell call, whole, from the run's messages."""
         return sandbox.commands(self.msgs)
 
     def skills(self):
-        """The skills the session used, as the gate counts them."""
-        return {s for t, i in self.tools() for s in [receipt.used_skill(str(t), str(i))] if s}
+        """The skills the session used, as the gate counts them, and as whole shell commands show (the session log
+        cuts a long one before a SKILL.md it reads)."""
+        return {s for t, i in self.tools() + self.commands() for s in [receipt.used_skill(str(t), str(i))] if s}
 
     def sh(self, *cmd):
         """Run a command in the fixture: (exit code, stdout and stderr)."""
