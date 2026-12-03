@@ -137,6 +137,16 @@ Layered: `defaults.json`, then `~/.kip/config.json`, then `<repo>/.kip/config.js
 - **dashboard**: the local web view at <http://127.0.0.1:7377> of sessions, runs, and receipts (`receipt.py serve`). [dashboard](dashboard.md)
 - **segments**: a session page's Issues, Sinks, Sources, and Receipts. [dashboard](dashboard.md#what-it-shows)
 
+## Evals
+
+- **eval**: a check that an agent following a skill does what it says: a real headless run, graded on what it left behind. [evals](evals.md)
+- **case**: one eval, `evals/<skill>/<case>/case.py` (its prompt, grader, and canned outcomes) and an optional `fixture/`. [evals](evals.md#adding-a-case)
+- **fixture**: the small git repo a case's agent starts in, with Kip installed at project scope. [evals](evals.md#the-sandbox)
+- **sandbox**: a trial's temp folder: a copy of the checkout as its `~/.kip`, the fixture, and its own `kip.db` and session log. [evals](evals.md#the-sandbox)
+- **trial**: one sandboxed run of a case; `run.py --trials N` gives each case's pass rate. [evals](evals.md#running-them)
+- **grader**: a case's `grade(o)`, yielding a line per way the outcome falls short; none is a pass. [evals](evals.md#adding-a-case)
+- **canned outcome**: a case's `good(o)` or `bad(o)`, a pass and a fail acted out with no model; its grader must pass the one and fail the other. [evals](evals.md#adding-a-case)
+
 ## Commands
 
 `kip.py` (install and config):

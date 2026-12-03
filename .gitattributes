@@ -1,0 +1,2 @@
+# Eval fixtures are committed into a sandbox repo byte for byte; a CRLF checkout would show up in its diffs.
+evals/*/*/fixture/** -text
