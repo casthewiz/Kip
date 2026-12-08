@@ -157,6 +157,7 @@ Layered: `defaults.json`, then `~/.kip/config.json`, then `<repo>/.kip/config.js
 - `kip.py doctor`: what each surface needs and whether it's here.
 - `kip.py worktree new NAME [--parent RUN --unit N]`: make a linked worktree, optionally starting a unit run.
 - `kip.py setup [--skip NAME]`: list or skip setup steps.
+- `kip.py refresh-dashboard`: copy this checkout over the installed dashboard and restart it, once per difference. `kip-app` runs it while open.
 
 `receipt.py` (receipts; `~/.kip/skills/kip-receipts/receipt.py`):
 

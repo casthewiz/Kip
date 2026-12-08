@@ -49,6 +49,7 @@ enum UserEvent {
 struct Status {
     mood: String,
     waiting: Vec<(String, String)>,
+    version: Option<String>,
 }
 
 fn kip_home() -> PathBuf {
@@ -71,6 +72,16 @@ fn answers(port: u16) -> bool {
     get(port, "/api/sessions").is_some()
 }
 
+/// Ask kip.py to copy the main checkout over the installed dashboard and restart its service, when they differ.
+fn refresh_dashboard() {
+    let py = env::var("KIP_PYTHON").unwrap_or_else(|_| "python3".into());
+    let kip = kip_home().join("kip").join("kip.py");
+    if kip.is_file() {
+        let _ = Command::new(py).arg(kip).arg("refresh-dashboard").stdin(Stdio::null()).stdout(Stdio::null())
+            .stderr(Stdio::null()).spawn();
+    }
+}
+
 /// /api/status's `{"mood": "..", "active": n, "approval": [ids], "blocked": [ids]}`, as receipt.py's json.dumps
 /// writes it. messy-bun: a string scan, not a JSON parser (no serde in the lock); ids are uuids, without quotes.
 fn parse_status(body: &str) -> Option<Status> {
@@ -81,7 +92,15 @@ fn parse_status(body: &str) -> Option<Status> {
         let list = after(kind)?.strip_prefix('[')?.split(']').next()?;
         waiting.extend(list.split('"').skip(1).step_by(2).map(|id| (kind.to_string(), id.to_string())));
     }
-    Some(Status { mood, waiting })
+    let version = after("version").and_then(|rest| rest.strip_prefix('"')?.split('"').next().map(str::to_string));
+    Some(Status { mood, waiting, version })
+}
+
+/// Whether the served page changed since the last status. The first answer is the page already shown.
+fn page_changed(seen: &mut Option<Option<String>>, version: Option<&str>) -> bool {
+    let changed = seen.as_ref().is_some_and(|prev| prev.as_deref() != version);
+    *seen = Some(version.map(str::to_string));
+    changed
 }
 
 /// The pairs in `now` that weren't in `seen`, in order; then `seen` becomes `now`. With `seen` None (the first answer
@@ -97,7 +116,7 @@ fn transitions() {
     let st = parse_status(r#"{"mood": "failure", "active": 3, "approval": ["a", "c"], "blocked": ["b"]}"#).unwrap();
     let pair = |k: &str, s: &str| (k.to_string(), s.to_string());
     let want = vec![pair("approval", "a"), pair("approval", "c"), pair("blocked", "b")];
-    assert_eq!(st, Status { mood: "failure".into(), waiting: want });
+    assert_eq!(st, Status { mood: "failure".into(), waiting: want, version: None });
     assert!(parse_status(r#"{"mood": "waiting", "active": 0, "approval": [], "blocked": []}"#).unwrap().waiting.is_empty());
     let mut seen = None;
     assert!(news(&mut seen, &st.waiting[..1]).is_empty()); // startup: nothing new
@@ -105,6 +124,13 @@ fn transitions() {
     assert!(news(&mut seen, &st.waiting).is_empty());
     news(&mut seen, &[]);
     assert_eq!(news(&mut seen, &st.waiting[..1]), &st.waiting[..1]); // waiting again is new again
+    let again = parse_status(r#"{"mood": "waiting", "active": 0, "approval": [], "blocked": [], "version": "abc"}"#).unwrap();
+    assert_eq!(again.version.as_deref(), Some("abc"));
+    let mut page = None;
+    assert!(!page_changed(&mut page, again.version.as_deref())); // first answer is the page already shown
+    assert!(!page_changed(&mut page, Some("abc")));
+    assert!(page_changed(&mut page, Some("def")));
+    assert!(!page_changed(&mut page, Some("def")));
 }
 
 /// Tray icon for a mood: its mascot's first frame, or waiting's for a mood this build doesn't know.
@@ -301,11 +327,16 @@ fn main() {
     });
     let p = proxy.clone();
     thread::spawn(move || {
+        let mut tick = 0u32;
         loop {
             if let Some(st) = get(port, "/api/status").as_deref().and_then(parse_status) {
                 if p.send_event(UserEvent::Status(st)).is_err() {
                     return; // the event loop is gone
                 }
+            }
+            tick += 1;
+            if tick % 30 == 1 { // the login service serves a copy; kip.py refreshes it once per difference
+                refresh_dashboard();
             }
             thread::sleep(Duration::from_secs(1));
         }
@@ -345,6 +376,7 @@ fn main() {
 
     let (mut tray, mut child) = (None::<tray_icon::TrayIcon>, None::<Child>);
     let (mut shown, mut seen, mut pending) = (String::from("waiting"), None, None::<String>);
+    let mut page_seen = None;
     let open_session = |webview: &wry::WebView, id: &str| {
         let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).collect();
         let _ = webview.evaluate_script(&format!("location.hash = 'session={id}'; location.reload()")); // read on load
@@ -382,6 +414,9 @@ fn main() {
                 open_session(&webview, &id);
             }
             Event::UserEvent(UserEvent::Status(st)) => {
+                if page_changed(&mut page_seen, st.version.as_deref()) {
+                    let _ = webview.load_url(&url);
+                }
                 if st.mood != shown {
                     if let Some(t) = &tray {
                         let _ = t.set_icon(tray_icon::Icon::from_rgba(mood_icon(&st.mood), 32, 32).ok());

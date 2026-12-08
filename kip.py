@@ -14,6 +14,8 @@
                                         commit, merge, checkout, or rebase; KIP_GIT_HOOKS=0 skips them.
                                         A user install also builds kip-app (app/) with cargo and sets it to
                                         start at login (skipped, saying why, without cargo); KIP_APP=0 skips it.
+                                        kip-app runs `refresh-dashboard` while it's open: one copy and service
+                                        restart when this checkout's dashboard differs from the one being served.
                                         A user install refuses to run from a linked worktree
                                         (KIP_INSTALL_FROM_WORKTREE=1 overrides)
   kip.py worktree new NAME [--base REF] [--parent RUN --unit N]
@@ -664,9 +666,11 @@ def uninstall_service():
 
 
 def app_command(platform=sys.platform):
-    """What kip-app's login entry runs: the binary cargo built. It finds Python itself (KIP_PYTHON, else python3 or
-    python on PATH, which skips the Store's python3 alias since that fails to run)."""
-    return [str(APP_TARGET / "release" / ("kip-app.exe" if platform == "win32" else "kip-app"))]
+    """What kip-app's login entry runs. On macOS that's the binary inside Kip.app: the Dock and Applications name an
+    app by its bundle. It finds Python itself (KIP_PYTHON, else python3 or python on PATH)."""
+    name = "kip-app.exe" if platform == "win32" else "kip-app"
+    folder = APP_TARGET / "Kip.app" / "Contents" / "MacOS" if platform == "darwin" else APP_TARGET / "release"
+    return [str(folder / name)]
 
 
 def login_file(platform=sys.platform):
@@ -707,7 +711,7 @@ def login_installed(platform=sys.platform):
 def app_stamp():
     """A hash of what kip-app is built from (include_str! reads the mascots), so install skips cargo when it's unchanged."""
     files = [ROOT / "app" / "Cargo.toml", ROOT / "app" / "Cargo.lock"]
-    files += sorted(f for d in ("app/src", "assets/mascot") for f in (ROOT / d).rglob("*") if f.is_file())
+    files += sorted(f for d in ("app/src", "app/macos", "assets/mascot") for f in (ROOT / d).rglob("*") if f.is_file())
     return hashlib.sha256(b"".join(f.relative_to(ROOT).as_posix().encode() + f.read_bytes() for f in files)).hexdigest()
 
 
@@ -716,18 +720,58 @@ def app_current(platform=sys.platform):
     return Path(app_command(platform)[0]).exists() and stamp.is_file() and stamp.read_text(encoding="utf-8") == app_stamp()
 
 
-def dashboard_stale():
-    """Whether the dashboard answering on its port serves another dashboard.html than this checkout's (it reads the
-    file once, at start); False when none answers."""
+def page_version():
+    return hashlib.sha256(RECEIPT.with_name("dashboard.html").read_bytes()).hexdigest()[:12]
+
+
+def served_version():
+    """The version on the dashboard port: '' when the answer has none, None when nothing answers."""
     import urllib.request
     port = os.environ.get("KIP_DASHBOARD_PORT", "7377")
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(f"http://127.0.0.1:{port}/api/status", timeout=2) as r:
-            served = json.loads(r.read()).get("version")
+            data = json.loads(r.read())
     except (OSError, ValueError):
+        return None
+    return (data.get("version") or "") if isinstance(data, dict) else ""
+
+
+def copy_differs():
+    """The installed copy's page or receipt.py isn't this checkout's. A missing copy differs."""
+    for rel in ("skills/verification/kip-receipts/receipt.py", "skills/verification/kip-receipts/dashboard.html"):
+        src, dst = ROOT / rel, APP / rel
+        if not dst.is_file() or dst.read_bytes() != src.read_bytes():
+            return True
+    return False
+
+
+def dashboard_stale():
+    """Whether the dashboard answering on its port isn't this checkout: it sends no version, a different page,
+    or the installed copy's page or receipt.py differ. False when none answers."""
+    served = served_version()
+    return served is not None and (served != page_version() or copy_differs())
+
+
+def refresh_dashboard():
+    """Copy this checkout over the installed dashboard and restart its service, once per difference. A difference
+    it couldn't clear waits until the served page matches again. messy-bun: one try per difference; delete
+    ~/.kip/dashboard.refresh to retry a refresh that didn't take."""
+    stamp = KIP_HOME / "dashboard.refresh"
+    if not dashboard_stale():
+        stamp.unlink(missing_ok=True)
         return False
-    return bool(served) and served != hashlib.sha256(RECEIPT.with_name("dashboard.html").read_bytes()).hexdigest()[:12]
+    mark = f"{served_version()}\n{int(copy_differs())}"
+    if stamp.is_file() and stamp.read_text(encoding="utf-8") == mark:
+        return False
+    install_service()
+    KIP_HOME.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(mark, encoding="utf-8")
+    return True
+
+
+def cmd_refresh_dashboard(_):
+    print("refreshed" if refresh_dashboard() else "current")
 
 
 def quit_app(exe):
@@ -748,8 +792,9 @@ def quit_app(exe):
 
 
 def build_app(platform=sys.platform):
-    """Build kip-app into APP_TARGET with cargo unless it's current; what happened."""
+    """Build kip-app into APP_TARGET with cargo unless it's current, inside Kip.app on macOS; what happened."""
     binary = Path(app_command(platform)[0])
+    built = APP_TARGET / "release" / binary.name
     if app_current(platform):
         return f"up to date: {binary}"
     cargo = shutil.which("cargo")
@@ -761,7 +806,7 @@ def build_app(platform=sys.platform):
                             "--target-dir", str(APP_TARGET)], capture_output=True, text=True)
     except OSError as err:  # a cargo on PATH that won't run
         return f"cargo build failed ({err})"
-    if r.returncode or not binary.exists():
+    if r.returncode or not built.exists():
         why = (r.stderr or r.stdout).strip().splitlines()
         return f"cargo build failed ({why[-1] if why else f'exit {r.returncode}'})"
     # Windows GNU builds load WebView2Loader.dll from beside the exe (MSVC links it in and leaves none here)
@@ -769,7 +814,14 @@ def build_app(platform=sys.platform):
     dll = max((APP_TARGET / "release" / "build").glob(f"webview2-com-sys-*/out/{arch}/WebView2Loader.dll"),
               key=lambda p: p.stat().st_mtime, default=None)
     if dll:
-        shutil.copy2(dll, binary.parent)
+        shutil.copy2(dll, built.parent)
+    if platform == "darwin":  # the Dock and Applications take the name and icon from the bundle
+        macos = ROOT / "app" / "macos"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        (binary.parent.parent / "Resources").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(built, binary)
+        shutil.copy2(macos / "Info.plist", binary.parent.parent / "Info.plist")
+        shutil.copy2(macos / "Kip.icns", binary.parent.parent / "Resources" / "Kip.icns")
     (APP_TARGET / "kip-app.stamp").write_text(app_stamp(), encoding="utf-8")
     return f"built {binary}"
 
@@ -791,9 +843,14 @@ def install_app(platform=sys.platform):
         return
     print("kip-app")
     exe = Path(app_command(platform)[0])
-    # Windows: a running kip-app locks its exe, and the server it started keeps the page it loaded, so it's quit
-    # first when either is out of date, and started again once installed.
-    running = platform == "win32" and (not app_current(platform) or dashboard_stale()) and quit_app(exe)
+    # A running app keeps its binary (Windows locks the exe). Quit it when the binary is out of date and start
+    # it again after; Windows also quits for a stale page, which its webview otherwise keeps. On macOS the
+    # previous install ran the bare binary, which still holds the single-instance lock until something quits it.
+    stale = not app_current(platform) or (platform == "win32" and dashboard_stale())
+    running = stale and quit_app(exe)
+    if platform == "darwin" and stale and not running:
+        old = APP_TARGET / "release" / "kip-app"
+        running = old != exe and old.is_file() and quit_app(old)
     if running:
         print("  quit the running kip-app")
     note = build_app(platform)
@@ -814,7 +871,28 @@ def install_app(platform=sys.platform):
         where, text = login_file(platform)
         where.parent.mkdir(parents=True, exist_ok=True)
         where.write_text(text, encoding="utf-8")
+        if running:
+            try:
+                subprocess.Popen([str(exe)], start_new_session=True)
+                print("  started it again")
+            except OSError as err:
+                print(f"  not started again ({err})")
+        if platform == "darwin":
+            link_applications()
     print(f"  starts at login: {where}")
+
+
+def link_applications():
+    """~/Applications/Kip.app, so Launchpad and `open -a Kip` find the bundle install just built."""
+    link, bundle = Path.home() / "Applications" / "Kip.app", APP_TARGET / "Kip.app"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.is_symlink() and os.readlink(link) == str(bundle):
+        return
+    if link.is_symlink():
+        link.unlink()
+    elif link.exists():
+        return  # a Kip.app the user put here themselves
+    link.symlink_to(bundle)
 
 
 def uninstall_app(platform=sys.platform):
@@ -825,6 +903,9 @@ def uninstall_app(platform=sys.platform):
         gone = path.exists() and str(path)
         if gone:
             path.unlink()
+        link, bundle = Path.home() / "Applications" / "Kip.app", APP_TARGET / "Kip.app"
+        if platform == "darwin" and link.is_symlink() and os.readlink(link) == str(bundle):
+            link.unlink()
     shutil.rmtree(APP_TARGET, ignore_errors=True)
     if gone:
         print(f"kip-app\n  removed {gone}")
@@ -982,6 +1063,7 @@ def main():
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("config").set_defaults(fn=cmd_config)
     sub.add_parser("doctor").set_defaults(fn=cmd_doctor)
+    sub.add_parser("refresh-dashboard").set_defaults(fn=cmd_refresh_dashboard)
     s = sub.add_parser("worktree").add_subparsers(dest="action", required=True).add_parser("new")
     s.add_argument("name")
     s.add_argument("--base", help="the commit or branch it starts from (default: this checkout's HEAD)")
