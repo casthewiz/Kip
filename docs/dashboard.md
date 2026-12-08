@@ -7,9 +7,9 @@ The hooks keep a session log, one file per day in `~/.kip/receipts/events/`
 redacted and cut short. Neither host has a hook for skills, so a skill counts
 as used when a prompt names it (`/name`, or `$name` in Codex) or attaches it, or a tool reads its
 `SKILL.md`. A tool call waiting on your approval is logged too: Claude Code's and Codex's
-`PermissionRequest` hook notes it, and since Cursor has no hook for it, the
-dashboard reads Cursor's own `renderer.log` (under the folders in `defaults.json`'s
-`hosts.cursor.logs`) for when a session asks and when it resumes. Each prompt and the agent's reply are kept too (redacted, up to
+`PermissionRequest` hook notes it, and since Grok Build has no hook for it, the
+dashboard reads Grok Build's own `renderer.log` (under the folders in `defaults.json`'s
+`hosts.grok-build.logs`) for when a session asks and when it resumes. Each prompt and the agent's reply are kept too (redacted, up to
 20,000 characters), so a session's timeline reads as the conversation;
 `install --no-conversation` turns that off (saved as `dashboard.conversation`
 in `~/.kip/config.json`, or the repo's with `--project`), and `--conversation`

@@ -2,7 +2,7 @@
 name: kip-receipts-github
 description: >
   Gets a receipts run's images and videos onto a GitHub pull request or issue from any
-  agent host (Claude Code, Cursor, Codex, anything with Playwright MCP), and keeps
+  agent host (Claude Code, Grok Build, Codex, anything with Playwright MCP), and keeps
   that working. GitHub has no API for attachments, so the agent uploads
   each file through the PR's or issue's comment box with its own host's browser tools,
   reads back the github.com/user-attachments URL, records it with
@@ -29,7 +29,7 @@ This is an **intent**: the steps below use the browser operations in
 Before starting, read:
 
 - the **host interface** for where you're running:
-  [claude-code](../interfaces/claude-code.md), [cursor](../interfaces/cursor.md),
+  [claude-code](../interfaces/claude-code.md), [grok-build](../interfaces/grok-build.md),
   [codex](../interfaces/codex.md), or [playwright-mcp](../interfaces/playwright-mcp.md) (none fits: add one,
   per the contract);
 - the **site interface** [github](../interfaces/github.md), for the
@@ -73,7 +73,7 @@ When this breaks, fix the surface that changed, not each run:
   `render_markdown` that puts a GitHub video's URL alone on a line, and its
   test in `test_receipt.py`.
 - **A host's tools changed or refused a call**: update that host's
-  interface, e.g. Cursor's `browser_cdp` refusing `DOM.setFileInputFiles`
+  interface, e.g. Grok Build's `browser_cdp` refusing `DOM.setFileInputFiles`
   means its `set_files` row moves to `eval`.
 - **Smoke test** (needs the user's go-ahead: it uploads to GitHub): on a PR
   the user names, run step 4 for one small PNG, check it renders (step 6),

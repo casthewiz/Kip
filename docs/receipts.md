@@ -8,7 +8,7 @@ rerunnable, deterministic check whose observed output confirms or refutes it.
 
 `install` adds the receipts
 [gate](../skills/verification/kip-receipts/SKILL.md#gate) to each host's hooks
-(Claude Code's `settings.json`, Cursor's and Codex's `hooks.json`), leaving your own
+(Claude Code's `settings.json`, Grok Build's and Codex's `hooks.json`), leaving your own
 hooks alone: once code changes, the agent can't end a turn with unaddressed
 claims, evidence the code has since outgrown, or failing
 [required checks](../skills/verification/kip-receipts/SKILL.md#required-checks),
@@ -16,12 +16,12 @@ or without a receipts run, or open a PR with refuted claims or without its
 tidy and review [stages](../skills/verification/kip-receipts/SKILL.md#stages).
 Edits wait for `kip-decompose` and `kip-messy-bun`, and a
 turn that changed code can't end before `kip-marie-kondo`
-([`workflow.skills`](configuration.md)); Cursor has no hook before an edit, so
+([`workflow.skills`](configuration.md)); Grok Build has no hook before an edit, so
 there only the stop holds it.
 Each session starts knowing where the branch's run stands; a run whose work has
 landed on the base branch is finished and drops out, and one set aside with
 `receipt.py orphan` (or `sweep`, for branches merged or deleted elsewhere) does
-too, leaving its branch to start a fresh run. Cursor can't block a stop,
+too, leaving its branch to start a fresh run. Grok Build can't block a stop,
 so there the gate asks once, as a follow-up message.
 
 Stages and required checks are set under `workflow` in

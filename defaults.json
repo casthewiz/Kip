@@ -48,7 +48,7 @@
         }
       }
     },
-    "cursor": {
+    "grok-build": {
       "requires": {"file": ["~/.cursor"]},
       "skills": "~/.cursor/skills",
       "project_skills": ".cursor/skills",
@@ -57,7 +57,7 @@
                    "~/.config/Cursor/User/globalStorage/state.vscdb",
                    "$APPDATA/Cursor/User/globalStorage/state.vscdb"],
         "key": "aicontext.personalContext",
-        "manual": "Paste {rules} into Cursor Settings → Rules → User Rules (re-paste after pulling)."
+        "manual": "Paste {rules} into Grok Build → Customize → Rules → User Rules (re-paste after pulling)."
       },
       "logs": ["~/Library/Application Support/Cursor/logs", "~/.config/Cursor/logs", "$APPDATA/Cursor/logs"],
       "hooks": {

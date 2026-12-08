@@ -14,7 +14,7 @@ On any coding task, follow the `/kip-messy-bun` skill: it holds the ladder (YAGN
 
 ## Question tool for fixed choices
 
-When asking clarifying questions with fixed choices, always use the structured question tool (AskQuestion in Cursor, AskUserQuestion in Claude Code, request_user_input in Codex) instead of listing options inline in chat. Prefer one focused question per turn. Only fall back to inline questions if no question tool is available in the current session.
+When asking clarifying questions with fixed choices, always use the structured question tool (AskQuestion in Grok Build, AskUserQuestion in Claude Code, request_user_input in Codex) instead of listing options inline in chat. Prefer one focused question per turn. Only fall back to inline questions if no question tool is available in the current session.
 
 ---
 

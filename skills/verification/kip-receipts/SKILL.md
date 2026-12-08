@@ -435,12 +435,12 @@ or `unverified` is refused. Until it's ✅ on the current code, it blocks stop a
 
 `kip.py install` wires `receipt.py check` into each host's hooks (Claude
 Code: `SessionStart`, `Stop`, `SubagentStop`, and `PreToolUse` on Bash and
-PR-opening MCP tools and on `Edit|MultiEdit|Write|NotebookEdit`; Cursor:
+PR-opening MCP tools and on `Edit|MultiEdit|Write|NotebookEdit`; Grok Build:
 `sessionStart`, `stop`, `beforeShellExecution` and `beforeMCPExecution`;
 Codex: Claude Code's, with `apply_patch` among the edits).
 The rest only log for the dashboard and never block: Claude Code's
 `PreToolUse` on `*`, `PermissionRequest`, `UserPromptSubmit` and
-`SessionEnd`; Cursor's `afterFileEdit`, `preToolUse`, `beforeSubmitPrompt`
+`SessionEnd`; Grok Build's `afterFileEdit`, `preToolUse`, `beforeSubmitPrompt`
 and `afterAgentResponse`. Each branch has its own runs; commands default to
 the latest run on the current branch.
 
@@ -491,7 +491,7 @@ and a worktree `kip.py worktree new` made is then removed),
 runs whose branch is gone unmerged are orphaned, and so are runs whose linked
 worktree was removed before anything was committed on its branch.
 
-Cursor can't block a stop, so it gets the same list once as a follow-up
+Grok Build can't block a stop, so it gets the same list once as a follow-up
 message. The block message lists the claims; address them, don't work
 around the hook.
 

@@ -280,7 +280,7 @@ def main():
             env["PATH"] += os.pathsep + next(str(d / "usr" / "bin") for d in git.parents if (d / "usr" / "bin" / "sh.exe").exists())
         Path(tmp, "home").mkdir()
         Path(tmp, "home", "config.json").write_text(json.dumps({  # this machine's setup isn't the test's; skill gates have their own test
-            "setup": None, "workflow": {"skills": None}, "hosts": {"cursor": {"logs": [str(Path(tmp, "cursor-logs"))]}}}))
+            "setup": None, "workflow": {"skills": None}, "hosts": {"grok-build": {"logs": [str(Path(tmp, "cursor-logs"))]}}}))
 
         def sh(*args, ok=True, extra_env=None, cwd=repo):
             r = subprocess.run(args, cwd=cwd, env={**env, **(extra_env or {})}, capture_output=True, encoding="utf-8")
@@ -519,7 +519,7 @@ def main():
         assert "kip setup: `demo` isn't done (a demo step)" in out and "run `do-it`" in out and "--skip demo" in out, out
         code, out = check("--hook", "start", event={"session_id": "s0c", "workspace_roots": [str(repo)]}, cwd=tmp)
         assert "c1 ⚠️ unverified" in json.loads(out)["additional_context"], out
-        # Cursor's events carry workspace_roots: same gate, answered in JSON. Stop asks for one follow-up.
+        # Grok Build's events carry workspace_roots: same gate, answered in JSON. Stop asks for one follow-up.
         cursor = {"workspace_roots": [str(repo)], "loop_count": 0}
         code, out = check("--hook", "stop", event=cursor, cwd=tmp)
         assert code == 0 and "c1 ⚠️ unverified" in json.loads(out)["followup_message"], out
@@ -582,7 +582,7 @@ def main():
 
         # Hooks log to the event log: gate decisions with where they happened, and every tool call (no git,
         # never blocking, redacted and cut short). Claude Code's PR hook on a plain shell call leaves that
-        # to its tool hook; Cursor's is its only view of the call.
+        # to its tool hook; Grok Build's is its only view of the call.
         events = Path(tmp, "store", "events")
         today = datetime.datetime.now(datetime.timezone.utc).date()
         lines = lambda: [x for p in sorted(events.glob("*.jsonl")) for x in p.read_text(encoding="utf-8").splitlines()]
@@ -720,7 +720,7 @@ def main():
 
         # Skills with no skill hook: a prompt's `/name` (when a skill folder has it, or it's a stage's skill) or
         # attached SKILL.md, and a tool reading a SKILL.md, count as using that skill. Editing one doesn't.
-        # Cursor gets JSON answers and one session id across its events. Prompts and replies are kept, redacted.
+        # Grok Build gets JSON answers and one session id across its events. Prompts and replies are kept, redacted.
         home = {"HOME": str(Path(tmp, "nohome")), "USERPROFILE": str(Path(tmp, "nohome"))}
         (repo / ".claude" / "skills" / "my-skill").mkdir(parents=True)
         (repo / ".claude" / "skills" / "my-skill" / "SKILL.md").write_text("---\nname: my-skill\n---\n")
@@ -754,12 +754,12 @@ def main():
                      extra_env={"MY_API_KEY": "sk-test-12345678"}) == (0, "{}")
         assert json.loads(lines()[-1])["text"] == "Done, key [MY_API_KEY].", lines()[-1]
         check("--hook", "stop", event={**k2, "status": "completed"})
-        assert json.loads(lines()[-1])["hook"] == "stop", "Cursor's stop logged a reply it doesn't carry"
+        assert json.loads(lines()[-1])["hook"] == "stop", "Grok Build's stop logged a reply it doesn't carry"
         check("--hook", "response", event={**k2, "text": "A reply that lands after the stop."})
         check("--hook", "stop", event={"session_id": "p1", "cwd": str(repo), "last_assistant_message": "All set."})
         assert [(e["hook"], e.get("text")) for e in map(json.loads, lines()[-2:])] == \
             [("response", "All set."), ("stop", None)], lines()[-2:]
-        # A tool call waiting on approval: Claude Code's hook logs it; Cursor's renderer log notes it, read live.
+        # A tool call waiting on approval: Claude Code's hook logs it; Grok Build's renderer log notes it, read live.
         assert check("--hook", "ask", event={"session_id": "p1", "cwd": str(repo), "tool_name": "Bash",
                                              "tool_input": {"command": "docker start redis"}}) == (0, "")
         assert [json.loads(lines()[-1])[k] for k in ("hook", "tool", "input")] == ["ask", "Bash", "docker start redis"]
@@ -777,16 +777,16 @@ def main():
             with open(renderer, "a") as f:
                 f.write(wake("Released", "user-approval-requested", "k2") + wake("Released", "user-approval-requested", "zz"))
             hook = lambda sid: {r["session"]: r for r in json.loads(get(port, "/api/sessions"))}.get(sid, {}).get("hook")
-            assert wait_until(lambda: hook("k2") == "ask", 5), "Cursor's approval request didn't reach its session"
+            assert wait_until(lambda: hook("k2") == "ask", 5), "Grok Build's approval request didn't reach its session"
             with open(renderer, "a") as f:
                 f.write(wake("Acquired", "agent-loop-resumed", "k2"))
-            assert wait_until(lambda: hook("k2") == "resume", 5), "Cursor resuming after approval didn't reach its session"
+            assert wait_until(lambda: hook("k2") == "resume", 5), "Grok Build resuming after approval didn't reach its session"
             assert hook("zz") is None, "an approval for a session the log doesn't have made a row"
         finally:
             server.terminate()
         assert rows["p1"]["skills"] == ["kip-decompose", "my-skill"] and rows["p1"]["stage"] == "implement", rows["p1"]
-        assert rows["k2"]["host"] == "cursor" and rows["k2"]["repo"] == "demo", rows
-        assert rows["k2"]["hook"] == "stop", "a reply landing after Cursor's stop put it back mid-turn"
+        assert rows["k2"]["host"] == "grok-build" and rows["k2"]["repo"] == "demo", rows
+        assert rows["k2"]["hook"] == "stop", "a reply landing after Grok Build's stop put it back mid-turn"
         assert "cursor-session" not in rows and "k0" not in rows, rows
         assert rows["k2"]["skills"] == ["kip-marie-kondo", "kip-receipts"] and rows["k2"]["stage"] == "receipts", rows["k2"]
         assert rows["k2"]["tool"] == "Read: /u/.cursor/skills/kip-receipts/SKILL.md", rows["k2"]
@@ -1629,7 +1629,7 @@ def main():
         used("sk5", "Skill", "kip-decompose")
         assert "/kip-messy-bun" in edit_default("sk5")[1]
         assert "/kip-messy-bun" in edit_default("sk5")[1], "kip-messy-bun was only a nudge by default"
-        # Cursor runs this Claude Code hook too, and lets a preToolUse through unless it answers a deny.
+        # Grok Build runs this Claude Code hook too, and lets a preToolUse through unless it answers a deny.
         code, out = check("--hook", "edit", event={"session_id": "sk5", "cwd": str(pol), "workspace_roots": [str(pol)],
                                                    "tool_name": "Write", "tool_input": {"file_path": str(pol / "a.py")}},
                           cwd=pol, extra_env={"KIP_HOME": str(Path(tmp, "home-defaults"))})
@@ -2091,7 +2091,7 @@ print(receipt.session_states({{"session_id": "s1"}}))"""
                  ("mcp__figma__get_metadata", {"fileKey": "def456"})]
         for name, tool_input in calls:
             check("--hook", "tool", event={**sid, "tool_name": name, "tool_input": tool_input}, extra_env=seg)
-        # Cursor names the MCP server only on beforeMCPExecution, with its input as JSON text
+        # Grok Build names the MCP server only on beforeMCPExecution, with its input as JSON text
         cursor = {**sid, "workspace_roots": [str(repo)]}
         check("--hook", "tool", event={**cursor, "tool_name": "MCP:get_issue", "tool_input": {"id": "ENG-77"}},
               extra_env=seg)
