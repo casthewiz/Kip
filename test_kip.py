@@ -3,6 +3,7 @@
 import ast
 import json
 import os
+import plistlib
 import re
 import shlex
 import shutil
@@ -142,6 +143,9 @@ def check_app():
                    KIP_APP_RUN_VALUE=f"KipTest{os.getpid()}")  # never the real Run value
         calls = lambda: len((bin_ / "calls").read_text().splitlines()) if (bin_ / "calls").exists() else 0
         binary = home / ".kip" / "app-target" / "release" / "kip-app"
+        bundle = home / ".kip" / "app-target" / "Kip.app"
+        def launched(plat):
+            return bundle / "Contents" / "MacOS" / "kip-app" if plat == "darwin" else binary
 
         def py(*code, **extra):  # kip.py's functions for a given platform, in a child with this HOME
             r = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(ROOT)!r}); import kip; "
@@ -155,14 +159,24 @@ def check_app():
         for plat, entry in (("linux", home / ".config" / "autostart" / "kip-app.desktop"),
                             ("darwin", home / "Library" / "LaunchAgents" / "com.kip.app.plist")):
             out = py(f"kip.install_app({plat!r})")
-            assert f"built {binary}" in out and calls() == 1 and "--target-dir" in (bin_ / "calls").read_text(), out
+            exe = launched(plat)
+            assert f"built {exe}" in out and calls() == 1 and "--target-dir" in (bin_ / "calls").read_text(), out
             text = entry.read_text(encoding="utf-8")
-            assert str(binary) in text and str(ROOT) not in text, text
+            assert str(exe) in text and str(ROOT) not in text, text
             assert ("RunAtLoad" if plat == "darwin" else "Type=Application") in text, text
+            if plat == "darwin":
+                plist = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
+                assert plist["CFBundleName"] == "Kip" and plist["CFBundleIconFile"] == "Kip", plist
+                icon = bundle / "Contents" / "Resources" / "Kip.icns"
+                assert icon.read_bytes() == (ROOT / "app" / "macos" / "Kip.icns").read_bytes()
+                link = home / "Applications" / "Kip.app"
+                assert link.is_symlink() and os.readlink(link) == str(bundle), link
             out = py("kip.copy_dashboard()", f"kip.install_app({plat!r})")  # the copy every install makes
-            assert f"up to date: {binary}" in out and calls() == 1 and binary.exists(), out
+            assert f"up to date: {exe}" in out and calls() == 1 and exe.exists(), out
             assert f"removed {entry}" in py(f"kip.uninstall_app({plat!r})")
             assert not entry.exists() and not binary.parent.parent.exists()
+            if plat == "darwin":
+                assert not (home / "Applications" / "Kip.app").exists()
             (bin_ / "fail").touch()
             out = py(f"kip.install_app({plat!r})")
             assert "skipped: cargo build failed (error: linking with `cc` failed) (KIP_APP=0 stops trying)" in out, out
@@ -179,6 +193,17 @@ def check_app():
             assert py(f"kip.install_app({plat!r})", KIP_APP="0") == "" and calls() == 2
             (bin_ / "calls").unlink()
             shutil.rmtree(home / ".kip", ignore_errors=True)
+
+        # macOS and Linux: an out-of-date binary is quit and started again. The fake cargo then replaces the
+        # script with a non-executable, so the start fails and says so.
+        mac = launched("darwin")
+        mac.parent.mkdir(parents=True)
+        mac.write_text("#!/bin/sh\nexit 0\n")
+        mac.chmod(0o755)
+        (binary.parent.parent / "kip-app.stamp").write_text("old")
+        out = py("kip.install_app('darwin')")
+        assert "quit the running kip-app" in out and "not started again" in out, out
+        shutil.rmtree(home / ".kip", ignore_errors=True)
 
         # The whole install on this OS: the login entry points into ~/.kip, and uninstall takes it out.
         def kip(*args):
@@ -229,7 +254,11 @@ def check_app():
             entry = home / ("Library/LaunchAgents/com.kip.app.plist" if sys.platform == "darwin"
                             else ".config/autostart/kip-app.desktop")
             out = kip("install", "--host", "claude-code")
-            assert f"starts at login: {entry}" in out and str(binary) in entry.read_text(encoding="utf-8"), out
+            exe = launched(sys.platform) if sys.platform in ("darwin", "linux") else binary
+            assert f"starts at login: {entry}" in out and str(exe) in entry.read_text(encoding="utf-8"), out
+            if sys.platform == "darwin":
+                link = home / "Applications" / "Kip.app"
+                assert link.is_symlink() and os.readlink(link) == str(bundle)
             assert doctor() == "  starts at login", doctor()
             assert f"removed {entry}" in kip("uninstall", "--host", "claude-code") and not binary.exists()
             assert not entry.exists()
@@ -238,8 +267,55 @@ def check_app():
         assert doctor() == "  not set to start at login (run install)", doctor()
 
 
+def check_refresh():
+    """A dashboard that answers with no version is stale. refresh copies and restarts once per difference."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"mood": "waiting", "active": 0, "approval": [], "blocked": []}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp, "home")
+        code = (
+            "import kip\n"
+            "kip.KIP_HOME.mkdir(parents=True)\n"
+            "kip.install_service = lambda: open(kip.KIP_HOME / 'did', 'a').write('x')\n"
+            "assert kip.dashboard_stale()\n"
+            "assert kip.refresh_dashboard() is True\n"
+            "assert kip.refresh_dashboard() is False\n"
+            "assert (kip.KIP_HOME / 'did').read_text() == 'x'\n"
+            "kip.served_version = lambda: kip.page_version()\n"
+            "for rel in ('skills/verification/kip-receipts/receipt.py', 'skills/verification/kip-receipts/dashboard.html'):\n"
+            "    dst = kip.APP / rel\n"
+            "    dst.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    dst.write_bytes((kip.ROOT / rel).read_bytes())\n"
+            "assert not kip.dashboard_stale()\n"
+            "assert kip.refresh_dashboard() is False\n"
+            "print('ok')\n"
+        )
+        r = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(ROOT)!r}); exec({code!r})"],
+                           env={**os.environ, "HOME": str(home), "USERPROFILE": str(home), "KIP_HOME": str(home / ".kip"),
+                                "KIP_DASHBOARD_PORT": str(port), "KIP_DASHBOARD": "0"},
+                           capture_output=True, encoding="utf-8")
+        httpd.shutdown()
+        assert r.returncode == 0 and r.stdout.strip() == "ok", r.stdout + r.stderr
+
+
 def main():
     check_glossary()
+    check_refresh()
     check_submodule_worktree()
     check_app()
     with tempfile.TemporaryDirectory() as tmp:
