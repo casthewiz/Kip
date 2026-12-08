@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rollout Schedule</title>
+<meta name="claude:search" content="A staged rollout schedule drawn as a Gantt chart. Toggles add each stage's regression fix window and recompute every later date. Below it, a table gives each stage's exit criteria, what a regression looks like, and the first response.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;800&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a release run sheet shown to the team, dense and exact
+   IDEA the ops calendar pinned beside a deploy: stage bars, gates, a freeze band, fix windows hatched in red
+   PICTURE one Gantt from the start date, recomputed live as stages are marked as hitting a regression
+   COLOUR navy ground #0b1433 both themes; stages from the weather scale #3b4fd8, #4fc1c6, #f7e463, #f29f4c; red #e8452c for fix windows
+   TYPE Red Hat Display 800 + Red Hat Text
+   LAYOUT title and figures across the top, Gantt full width beneath, then the stage table, then gates and assumptions in two columns; phone stacks labels above bars */
+:root{color-scheme:dark;--bg:#0b1433;--panel:#111d47;--line:#243370;--ink:#e9edff;--mute:#a3afdc;--s0:#3b4fd8;--s1:#4fc1c6;--s2:#f7e463;--s3:#f29f4c;--prep:#7d89c4;--red:#e8452c}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--bg);color:var(--ink)}
+body{font:16px/1.55 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;font-weight:800;letter-spacing:-.02em;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(30px,4.2vw,48px);max-width:24ch}
+h2{font-size:clamp(22px,2.6vw,30px);margin-bottom:14px}
+.lede{color:var(--mute);margin:12px 0 0;max-width:70ch}
+.call{border-left:4px solid var(--s3);background:var(--panel);padding:12px 16px;margin:18px 0 0;max-width:80ch}
+.call p{margin:0}.call p+p{margin-top:8px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(11em,1fr));gap:1px;background:var(--line);border:1px solid var(--line);margin:24px 0 18px}
+.fig1{background:var(--bg);padding:12px 14px}
+.fig1 b{display:block;font:800 clamp(22px,2.6vw,30px)/1.1 "Red Hat Display",sans-serif;white-space:nowrap}
+.fig1 span{color:var(--mute);font-size:14px}
+.fig1 .d{color:var(--red);font-weight:700}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px}
+.ctl>span{color:var(--mute);font-size:14px;margin-right:4px}
+button{font:500 15px "Red Hat Text",sans-serif;min-height:44px;padding:0 14px;border-radius:22px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--red);border-color:var(--red);color:#fff}
+button.p{background:transparent}
+button:focus-visible{outline:3px solid var(--s1);outline-offset:2px}
+.gantt{border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:200px minmax(0,1fr);align-items:center;border-bottom:1px solid var(--line);min-height:46px}
+.lab{font-size:14px;font-weight:700;padding:6px 10px 6px 0;line-height:1.25}
+.lab small{display:block;font-weight:400;color:var(--mute);white-space:nowrap}
+.trk{position:relative;height:46px}
+.bar{position:absolute;top:12px;height:22px;border-radius:3px}
+.cont{position:absolute;top:12px;height:22px;border-radius:3px;background:repeating-linear-gradient(135deg,var(--red) 0 5px,transparent 5px 9px);border:1px solid var(--red)}
+.me{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(45deg,rgba(242,159,76,.28) 0 6px,transparent 6px 12px);pointer-events:none}
+.frz{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(45deg,rgba(255,255,255,.07) 0 6px,transparent 6px 12px);pointer-events:none}
+.vl{position:absolute;top:0;bottom:0;border-left:1px dashed var(--mute);pointer-events:none}
+.axis .trk{height:40px}
+.tick{position:absolute;top:10px;font-size:13px;color:var(--mute);white-space:nowrap;transform:translateX(-2px)}
+.tick::before{content:"";position:absolute;left:0;top:-10px;height:6px;border-left:1px solid var(--mute)}
+.note{position:absolute;top:2px;font-size:13px;color:var(--mute);white-space:nowrap;padding-left:6px}
+.key{display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;font-size:14px;color:var(--mute)}
+.key i{display:inline-block;width:22px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.sample{font-size:13px;color:var(--mute);margin-top:10px}
+.lower{background:var(--panel)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:700;color:var(--mute);font-size:14px;border-bottom:2px solid var(--line);padding:8px 10px;vertical-align:bottom}
+td{border-bottom:1px solid var(--line);padding:10px;vertical-align:top}
+td:first-child{font-weight:700;white-space:nowrap}
+td .dt{white-space:nowrap;font-weight:700}
+td ul{margin:0;padding-left:18px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:8px}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(20px,4vw,56px)}
+.gl li{margin-bottom:8px}
+.gl .dt{font-weight:700;white-space:nowrap}
+.late{color:var(--red);font-weight:700}
+a{color:var(--s1)}
+code{overflow-wrap:anywhere}
+@media(max-width:600px){
+.row{grid-template-columns:minmax(0,1fr)}
+.lab{padding:8px 0 0}
+.axis .lab{display:none}
+.cols{grid-template-columns:minmax(0,1fr)}
+table{font-size:13px}
+.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}
+.stack td{display:block;border:0;padding:3px 0}.stack td::before{content:attr(data-l);display:block;color:var(--mute);font-weight:700;font-size:12px}
+.stack td:first-child{white-space:normal}}
+@media(prefers-reduced-motion:no-preference){.bar,.cont{transition:left .35s ease,width .35s ease}}
+</style></head><body>
+<section class="band"><div class="wrap">
+<h1 id="head"></h1>
+<p class="lede" id="lede"></p>
+<div class="call" id="call"></div>
+<div class="figs" id="figs"></div>
+<div class="ctl" id="ctl"><span>Regression found in</span></div>
+<div class="gantt" id="gantt"></div>
+<div class="key" id="key"></div>
+<p class="sample">Proposed dates, not committed. Durations and fix windows are estimates in working days.</p>
+</div></section>
+
+<section class="band lower"><div class="wrap">
+<h2>What each stage proves, and what to do if it breaks</h2>
+<div class="scroll"><table class="stack"><thead><tr><th>Stage</th><th>Dates</th><th>Exit criteria</th><th>A regression looks like</th><th>First response</th><th>Fix window</th></tr></thead><tbody id="tbody"></tbody></table></div>
+</div></section>
+
+<section class="band"><div class="wrap cols">
+<div><h2>Gates that must clear first</h2><ul class="gl" id="gates"></ul></div>
+<div><h2>How we would notice, and how we stop it</h2><ul class="gl" id="notice"></ul>
+<h2 style="margin-top:28px">Assumptions</h2><ul class="gl" id="assume"></ul></div>
+</div></section>
+
+<!-- CONFIG: the only part to edit for a new rollout. Field reference: references/schedule.md. -->
+<script>
+const CFG={
+headline:'The new checkout reaches a sample of real stores starting {date}',
+focus:'s2',
+lede:'The four stages from the <a href="#">Checkout Test Plan</a>, scheduled from Mon Mar 1. Each stage has a fix window if it finds a regression. Mark stages below to see how a regression moves every later date.',
+callouts:[
+ '<b>Development is complete before any real store sees it.</b> The new checkout is merged and deployed behind a switch during Prep. Stage 2 and stage 3 only verify and widen access; new code arrives only as a regression fix.',
+ '<b>Main risk: month-end order volume.</b> That is why the sample of real stores starts on Apr 1, after March\'s month-end rush, and why real-store changes pause from the 26th of each month.'],
+start:'2027-03-01',
+chartEnd:'2027-04-30',
+workdays:[1,2,3,4,5],
+holidays:['2027-04-02'],
+freeze:['2027-03-15','2027-03-19'],
+monthEnd:26,
+markers:['2027-04-01'],
+labels:{freeze:'Release freeze: no production changes',freezeShort:'Freeze',monthEnd:'Month-end: no changes for real stores'},
+stages:[
+{id:'prep',name:'Prep',col:'var(--prep)',dur:3,cont:0,after:[]},
+{id:'s0',name:'0. Staging',short:'Stage 0',col:'var(--s0)',dur:4,cont:3,after:['prep'],
+ exit:'Every kind of order completes in staging, including the ones that should fail: a declined card is refused and the shopper sees a plain message.',
+ sig:['A test order gives the wrong total','Errors are logged while placing orders'],
+ act:'Nothing to undo: it is staging. We fix the code and test again.'},
+{id:'s1',name:'1. Internal test stores',short:'Stage 1',col:'var(--s1)',dur:2,cont:3,prod:true,after:['s0'],fixAfter:'rq',
+ exit:'On our own test stores, in production, an order placed in the new checkout is charged once and shows up in fulfilment within a minute.',
+ sig:['An order is charged twice','An order takes more than a minute to reach fulfilment'],
+ act:'Within the hour: switch the new checkout off for test stores and refund any duplicate charge.'},
+{id:'rq',name:'1a. Verify test stores',col:'var(--prep)',dur:3,cont:0,after:[],afterBase:['s1'],earliest:'2027-03-22'},
+{id:'s2',name:'2. Sample of real stores',short:'Stage 2',col:'var(--s2)',dur:8,cont:3,prod:true,real:true,after:['s1','rq'],earliest:'2027-04-01',
+ exit:'On all 5 sample stores, every order is charged once and fulfilled, and switching back to the old checkout loses nothing.',
+ sig:['A store owner reports a missing order','Checkout errors rise above the old checkout\'s rate'],
+ act:'Switch the sample stores back to the old checkout and tell their owners before anyone else does.'},
+{id:'s3',name:'3. All stores',short:'Stage 3',col:'var(--s3)',dur:10,cont:0,prod:true,real:true,after:['s2'],tbd:true,
+ exit:'For two weeks, failed checkouts stay under the agreed limit.',
+ sig:['Failed checkouts go above the agreed limit'],
+ act:'Switch everyone back to the old checkout, fix it, and check it again on the test stores.'}],
+figures:[
+ {stage:'s1',at:'start',label:'First production order, on a test store'},
+ {stage:'s2',at:'start',label:'First order from a real store'},
+ {stage:'s2',at:'end',label:'Stage 2 ends; stage 3 date TBD'}],
+gates:[
+ ['Switch to turn the new checkout off per store is built','s0'],
+ ['Test stores created and checked','s1'],
+ ['Sample stores agreed with their owners','s2'],
+ ['Limit for failed checkouts agreed, with an owner for the alert','s3']],
+notice:[
+ '<b>Error monitoring:</b> any error while placing or charging an order.',
+ '<b>Stop:</b> switch the new checkout off; stores go back to the old one.'],
+assumptions:[
+ 'Working days are Mon to Fri. Holiday: Apr 2.',
+ 'Release freeze Mar 15 to Mar 19: no production changes. A stage\'s own days never span it.',
+ 'Real-store changes pause from the 26th to the end of each month.']
+};
+</script>
+
+<!-- RENDERER: generic, no project content below this line. -->
+<script>
+{
+const P=s=>Date.parse(s+'T00:00:00Z')/864e5;
+const S=CFG.stages.map(s=>({...s,earliest:s.earliest&&P(s.earliest),after:s.after??[]})),G=CFG.gates,FOC=CFG.focus;
+const HOL=new Set((CFG.holidays??[]).map(P)),WD=new Set(CFG.workdays??[1,2,3,4,5]);
+const [F0,F1]=CFG.freeze?CFG.freeze.map(P):[0,-1],T0=P(CFG.start);
+const dow=n=>new Date(n*864e5).getUTCDay();
+const work=n=>WD.has(dow(n))&&!HOL.has(n);
+const prodDay=n=>work(n)&&!(n>=F0&&n<=F1);
+const ME=CFG.monthEnd??32,monthEnd=n=>new Date(n*864e5).getUTCDate()>=ME;
+const take=(n,k,ok)=>{const o=[];while(o.length<k){if(ok(n))o.push(n);n++}return o};
+const fmt=n=>new Date(n*864e5).toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'});
+const md=n=>new Date(n*864e5).toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
+const $=id=>document.getElementById(id);
+
+const hit={};
+const okOf=s=>s.real?n=>prodDay(n)&&!monthEnd(n):s.prod?prodDay:work;
+/* A stage with fixAfter places its base days in order but its fix window only once that stage ends; afterBase waits for another stage's base days, not its fix. */
+function plan(){const r={};
+ const fin=s=>{const q=r[s.id];q.k=hit[s.id]?take(Math.max(q.be,r[s.fixAfter]?.end??0)+1,s.cont,okOf(s)):[];q.end=q.k.at(-1)??q.be};
+ for(const s of S){if(s.tbd)continue;const ok=okOf(s);let c=Math.max(s.earliest??T0,...s.after.map(a=>r[a].end+1),...(s.afterBase??[]).map(a=>r[a].be+1));
+  for(;;c++){if(!ok(c))continue;const b=take(c,s.dur,ok);if(s.prod&&b[0]<F0&&b.at(-1)>F1)continue;r[s.id]={start:b[0],be:b.at(-1)};break}
+  if(!s.fixAfter)fin(s);S.filter(t=>t.fixAfter===s.id).forEach(fin)}
+ return r}
+const base=plan();
+
+$('lede').innerHTML=CFG.lede;
+$('call').innerHTML=(CFG.callouts??[]).map(t=>`<p>${t}</p>`).join('');
+if(!CFG.callouts?.length)$('call').hidden=true;
+$('notice').innerHTML=(CFG.notice??[]).map(t=>`<li>${t}</li>`).join('');
+$('assume').innerHTML=(CFG.assumptions??[]).map(t=>`<li>${t}</li>`).join('');
+const L=CFG.labels??{};
+$('key').innerHTML=`<span><i style="background:var(--s0)"></i>Stage as planned</span><span><i style="background:repeating-linear-gradient(135deg,var(--red) 0 4px,transparent 4px 7px);border:1px solid var(--red)"></i>Fix and re-run window</span>`
+ +(CFG.freeze?`<span><i style="background:repeating-linear-gradient(45deg,rgba(255,255,255,.25) 0 4px,transparent 4px 8px)"></i>${L.freeze}</span>`:'')
+ +(CFG.monthEnd?`<span><i style="background:repeating-linear-gradient(45deg,rgba(242,159,76,.5) 0 4px,transparent 4px 8px)"></i>${L.monthEnd}</span>`:'');
+
+const ctl=$('ctl');
+S.filter(s=>s.cont).forEach(s=>{const b=document.createElement('button');b.id='hit-'+s.id;b.setAttribute('aria-pressed','false');b.textContent=s.short;b.onclick=()=>{hit[s.id]=!hit[s.id];render()};ctl.append(b)});
+[['Baseline',false],['Every stage',true]].forEach(([t,v])=>{const b=document.createElement('button');b.className='p';b.textContent=t;b.onclick=()=>{S.forEach(s=>{if(s.cont)hit[s.id]=v});render()};ctl.append(b)});
+function due(n){let d=n-1;while(!work(d))d--;if(d>=F0&&d<=F1){d=F0-1;while(!work(d))d--}return d}
+function render(){
+ const p=plan(),end=Math.max(...Object.values(p).map(x=>x.end)),T1=Math.max(end+4,CFG.chartEnd?P(CFG.chartEnd):0),W=T1-T0+1;
+ const x=n=>((n-T0)/W*100).toFixed(3)+'%',w=(a,b)=>((b-a+1)/W*100).toFixed(3)+'%';
+ const narrow=$('gantt').clientWidth<520;
+ let ticks='';for(let n=T0;n<=T1;n++)if(dow(n)===1&&(!narrow||((n-T0)/7)%2===0))ticks+=`<span class="tick" style="left:${x(n)}">${md(n)}</span>`;
+ const frz=CFG.freeze?`<div class="frz" style="left:${x(F0)};width:${w(F0,F1)}"></div>`:'';
+ let mes='';for(let n=T0;n<=T1;n++)if(monthEnd(n)&&!monthEnd(n-1)){let e=n;while(monthEnd(e+1))e++;mes+=`<div class="me" style="left:${x(n)};width:${w(n,Math.min(e,T1))}" title="Month-end: ${md(n)} to ${md(e)}"></div>`}
+ const vl=(CFG.markers??[]).map(m=>`<div class="vl" style="left:${x(P(m))}"></div>`).join('');
+ let h=`<div class="row axis"><div class="lab"></div><div class="trk">${frz}${ticks}${CFG.freeze?`<span class="note" style="left:${x(F0)}">${narrow?L.freezeShort:L.freeze}</span>`:''}</div></div>`;
+ for(const s of S){const q=p[s.id];
+  if(s.tbd){h+=`<div class="row"><div class="lab">${s.name}<small>Dates TBD</small></div><div class="trk">${frz}${mes}${vl}</div></div>`;continue}
+  const bar=`<div class="bar" style="left:${x(q.start)};width:${w(q.start,q.be)};background:${s.col}" title="${fmt(q.start)} to ${fmt(q.be)}"></div>`;
+  const ct=q.k.length?`<div class="cont" style="left:${x(q.k[0])};width:${w(q.k[0],q.end)}" title="Fix window ${fmt(q.k[0])} to ${fmt(q.end)}"></div>`:'';
+  h+=`<div class="row"><div class="lab">${s.name}<small>${md(q.start)+' – '+md(q.end)}</small></div><div class="trk">${frz}${s.real?mes:''}${vl}${bar}${ct}</div></div>`}
+ $('gantt').innerHTML=h;
+ const slip=p[FOC].end-base[FOC].end,any=Object.values(hit).some(Boolean);
+ $('head').textContent=CFG.headline.replace('{date}',fmt(p[FOC].start));
+ const f=[...(CFG.figures??[]).map(g=>[fmt(p[g.stage][g.at]),g.label]),[any?'+'+slip+' days':'On plan',any?'Later than the baseline '+md(base[FOC].end):'No fix windows used']];
+ $('figs').innerHTML=f.map(([a,b],i)=>`<div class="fig1"><b class="${i===f.length-1&&any?'d':''}">${a}</b><span>${b}</span></div>`).join('');
+ S.filter(s=>s.cont).forEach(s=>$('hit-'+s.id).setAttribute('aria-pressed',String(!!hit[s.id])));
+ $('tbody').innerHTML=S.filter(s=>s.exit).map(s=>{const q=p[s.id]??{start:0,be:0,k:[]};
+  return `<tr><td data-l="Stage"><span class="sw" style="background:${s.col}"></span>${s.name}</td><td data-l="Dates"><span class="dt">${s.tbd?'TBD':md(q.start)+' – '+md(q.be)}</span>${q.k.length?`<br><span class="late">fix to ${md(q.end)}</span>`:''}</td><td data-l="Exit criteria">${s.exit}</td><td data-l="A regression looks like"><ul>${s.sig.map(t=>`<li>${t}</li>`).join('')}</ul></td><td data-l="First response">${s.act}</td><td data-l="Fix window"><span class="dt">+${s.cont} working days</span></td></tr>`}).join('');
+ $('gates').innerHTML=G.map(([t,id])=>`<li><span class="dt">${p[id]?'By '+fmt(due(p[id].start)):'Before '+S.find(s=>s.id===id).short.toLowerCase()}</span>: ${t}</li>`).join('');
+}
+render();
+let lastW=0;const ro=new ResizeObserver(e=>{const cw=Math.round(e[0].contentRect.width);if(cw!==lastW){lastW=cw;render()}});ro.observe($('gantt'));
+}
+</script>
+</body></html>
