@@ -205,6 +205,15 @@ def check_app():
         assert "quit the running kip-app" in out and "not started again" in out, out
         shutil.rmtree(home / ".kip", ignore_errors=True)
 
+        # The bare binary the bundle replaces is quit too, or the upgrade leaves it holding the lock.
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o755)
+        (binary.parent.parent / "kip-app.stamp").write_text("old")
+        out = py("kip.install_app('darwin')")
+        assert "quit the running kip-app" in out and "not started again" in out, out
+        shutil.rmtree(home / ".kip", ignore_errors=True)
+
         # The whole install on this OS: the login entry points into ~/.kip, and uninstall takes it out.
         def kip(*args):
             r = subprocess.run([sys.executable, str(ROOT / "kip.py"), *args], cwd=tmp, env=env, capture_output=True,
@@ -254,7 +263,7 @@ def check_app():
             entry = home / ("Library/LaunchAgents/com.kip.app.plist" if sys.platform == "darwin"
                             else ".config/autostart/kip-app.desktop")
             out = kip("install", "--host", "claude-code")
-            exe = launched(sys.platform) if sys.platform in ("darwin", "linux") else binary
+            exe = launched(sys.platform)
             assert f"starts at login: {entry}" in out and str(exe) in entry.read_text(encoding="utf-8"), out
             if sys.platform == "darwin":
                 link = home / "Applications" / "Kip.app"

@@ -844,8 +844,13 @@ def install_app(platform=sys.platform):
     print("kip-app")
     exe = Path(app_command(platform)[0])
     # A running app keeps its binary (Windows locks the exe). Quit it when the binary is out of date and start
-    # it again after; Windows also quits for a stale page, which its webview otherwise keeps.
-    running = (not app_current(platform) or (platform == "win32" and dashboard_stale())) and quit_app(exe)
+    # it again after; Windows also quits for a stale page, which its webview otherwise keeps. On macOS the
+    # previous install ran the bare binary, which still holds the single-instance lock until something quits it.
+    stale = not app_current(platform) or (platform == "win32" and dashboard_stale())
+    running = stale and quit_app(exe)
+    if platform == "darwin" and stale and not running:
+        old = APP_TARGET / "release" / "kip-app"
+        running = old != exe and old.is_file() and quit_app(old)
     if running:
         print("  quit the running kip-app")
     note = build_app(platform)
