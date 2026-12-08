@@ -10,9 +10,12 @@ description: >
   collapsible lists of other criteria to pick by. Supports levels: lite
   (stages and outcomes, no lookups), full (default: subjects found and
   checked), ultra (also each subject's history and a natural trigger for
-  every failure path). Use when the user says "test plan", "rollout plan",
-  "how do we test this in prod", "find test subjects", "dress rehearsal", or
-  "staged rollout", and before turning on a path that reaches a real system.
+  every failure path). When the rollout has dates, also renders a schedule
+  page: a Gantt of the stages that recomputes as stages hit a regression.
+  Use when the user says "test plan", "rollout plan", "how do we test this
+  in prod", "find test subjects", "dress rehearsal", "staged rollout",
+  "rollout schedule", or "when does each stage land", and before turning on
+  a path that reaches a real system.
   Do NOT use for unit or browser tests of the change itself (write those) or
   to prove work is done (kip-receipts).
 argument-hint: "[lite|full|ultra] [ticket | spec | PR]"
@@ -128,6 +131,38 @@ claim when the plan runs.
 
 What to undo after each stage, how to confirm it was undone, and who does it.
 
+## 6. Schedule
+
+When the rollout has dates, or the user asks when stages land, turn the
+stages into a schedule page for the people waiting on them: a Gantt chart
+that recomputes as stages are marked as hitting a regression, the stage
+table, and the preconditions due before each stage. At lite, only when asked.
+
+- `assets/template.html`: the page. Edit only its `const CFG={...}` block.
+- `references/schedule.md`: every CFG field, the calendar rules, conventions.
+- `scripts/golden.js`: runs the page without a browser and prints every
+  date, at baseline and with each stage's regression toggled.
+
+1. **Calendar**: the start date, working weekdays, holidays, any freeze on
+   production changes, and any recurring pause (a month-end close, a release
+   train). Ask for anything that moves dates; default the rest and list them
+   in `assumptions`.
+2. **Stages**: for each, its working days (`dur`), its fix window if it finds
+   a regression (`cont`), what it waits for (`after`, `afterBase`), and
+   whether it touches production (`prod`) or subjects someone else owns
+   (`real`, which also pauses for the recurring pause). A verify step whose
+   result decides a stage's fix goes in that stage's `fixAfter`.
+3. **Map the plan**: Proves and Pass signal → `exit`, in plain words with no
+   case IDs; Stop signal → `sig`; Rollback → `act`; each precondition →
+   `gates`, due the working day before its stage; the main risk and what is
+   finished before real subjects are touched → `callouts`.
+4. **Check** with `node scripts/golden.js index.html`. Read the baseline and
+   every-stage dates against any date the user fixed, and pin those with
+   `earliest`. Fix CFG, never the renderer, unless the template itself lacks a
+   feature every rollout needs.
+5. **Publish** as `references/schedule.md` says, and link it from the plan's
+   At a glance.
+
 ## Output
 
 Write the plan where the team keeps specs (Notion, Confluence, a docs repo)
@@ -135,7 +170,7 @@ and link it from the spec. If there is no such place, write a markdown file
 beside the spec. The layout:
 
 ```
-<At a glance: the change, the stages, the decision needed and from whom>
+<At a glance: the change, the stages, the decision needed and from whom, the schedule link>
 1. Preconditions
 2. Stages        (outcomes per stage, then subjects, proposed callouts, criteria toggles)
 3. Cases         (table with a column per stage)
