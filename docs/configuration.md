@@ -5,7 +5,8 @@ Later layers win:
 
 1. [`defaults.json`](../defaults.json) in this repo
 2. `~/.kip/config.json` (or `$KIP_HOME/config.json`): yours, across repos
-3. `<repo>/.kip/config.json`: one project's
+3. its `repos.<name>` block: yours, for one repository
+4. `<repo>/.kip/config.json`: one project's
 
 Dicts merge, other values replace, and `null` deletes. `python3 kip.py
 config` prints the merged result; `python3 kip.py doctor` shows what each
@@ -59,6 +60,17 @@ runs before it goes to a person: `attempts` after the first failure and
 `kip.py worktree new` runs in each new worktree (say `npm ci`), after copying
 the gitignored files `.worktreeinclude` names. And `dashboard.conversation`:
 whether the session log keeps prompts and replies (default `true`).
+
+`repos` keeps one repository's settings in your config instead of in the
+repo, so nothing is committed there and every worktree sees them. Its keys
+are main checkout folder names, as `repos` in an alternative; each value is a
+layer like a repo's `.kip/config.json`, and a `doc` in it resolves from
+`~/.kip`. Only `~/.kip/config.json` may set it:
+
+```json
+{"repos": {"acme-api": {"workflow": {"stages": ["tidy", "review", "acme-review"]},
+                         "evidence": {"acme-review": {"doc": "repos/acme-api/acme-review.md"}}}}}
+```
 
 Every surface can declare `requires` (`env`, `cmd`, `file`), which doctor
 checks and `install` uses to detect hosts. A surface with `via` runs through

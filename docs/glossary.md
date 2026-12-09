@@ -117,7 +117,9 @@ The loop every non-trivial task follows; a session's **stage** is where it is in
 
 ## Config
 
-Layered: `defaults.json`, then `~/.kip/config.json`, then `<repo>/.kip/config.json`; dicts merge, `null` deletes. [configuration](configuration.md)
+Layered: `defaults.json`, then `~/.kip/config.json`, then its `repos.<name>` block, then `<repo>/.kip/config.json`; dicts merge, `null` deletes. [configuration](configuration.md)
+
+- `repos`: a block of `~/.kip/config.json` that maps a repository's main checkout folder name to a config layer applied only there, worktrees included; keeps one repo's settings on this machine instead of in the repo.
 
 - `hosts`, `connectors`, `evidence`, `destinations`, `setup`: the surface kinds.
 - `default_destination`: the destination `receipt.py sinks` recommends (default `local`).
