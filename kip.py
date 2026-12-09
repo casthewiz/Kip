@@ -29,7 +29,8 @@
                                         undo install: Kip's links, rules, hooks, and service; the user's own stay
 
 Config layers, later wins: defaults.json next to this file, then
-$KIP_HOME/config.json (default ~/.kip), then <repo>/.kip/config.json. Dicts
+$KIP_HOME/config.json (default ~/.kip), then its repos.<name> block for
+this repository, then <repo>/.kip/config.json. Dicts
 merge, anything else replaces, null deletes. A `doc` path is relative to the
 file that sets it. Surface kinds are hosts, connectors, evidence,
 destinations and setup, plus `workflow` (stages a PR needs claims for) and `dashboard`
@@ -128,7 +129,14 @@ def merge(base, over):
     return out
 
 
+def repo_name():
+    """The main checkout's folder name, worktrees included, as receipts and `repos` lists name a repository."""
+    top = toplevel()
+    return (main_checkout() or top).name if top else None
+
+
 def load():
+    """Each layer in turn; your config's `repos.<name>` block lands right after it, in that repository only."""
     cfg = {}
     for path in layers():
         if not path.is_file():
@@ -137,26 +145,39 @@ def load():
             layer = json.loads(path.read_text(encoding="utf-8"))
         except ValueError as err:
             sys.exit(f"{path}: {err}")
-        unknown = set(layer) - set(SURFACES) - {"default_destination", "workflow", "dashboard"}
-        if unknown:
-            sys.exit(f"{path}: unknown surface kind {', '.join(sorted(unknown))}; valid: {', '.join(SURFACES)}")
-        stages = (layer.get("workflow") or {}).get("skills") or {}
-        if path != KIP_HOME / "config.json" and isinstance(stages, dict) and \
-                any(isinstance(v, dict) and "alternatives" in v for v in stages.values()):
-            sys.exit(f"{path}: workflow.skills alternatives are an allowlist for this machine; "
-                     f"set them in {KIP_HOME / 'config.json'}, not here")
-        for old, new in HOST_ALIASES.items():
-            if old in (layer.get("hosts") or {}):
-                v = layer["hosts"].pop(old)  # None removes the host, as for any key
-                layer["hosts"][new] = v if v is None else merge(v, layer["hosts"].get(new) or {})
-        for entry in (layer.get("evidence") or {}).values():
-            if entry and entry.get("doc"):
-                entry["doc"] = str((path.parent / entry["doc"]).resolve())
-        cfg = merge(cfg, layer)
+        mine = path == KIP_HOME / "config.json"
+        repos = layer.pop("repos", None) if mine else None
+        if not (repos is None or isinstance(repos, dict) and all(isinstance(r, dict) for r in repos.values())):
+            sys.exit(f"{path}: repos must map a repository's folder name to a config layer")
+        for part in filter(None, [layer, repos and repos.get(repo_name())]):
+            cfg = merge(cfg, prepare(path, part, mine))
     for kind in SURFACES:
         cfg.setdefault(kind, {})
     validate(cfg)
     return cfg
+
+
+def prepare(path, layer, mine):
+    """One layer checked and normalized: old host keys renamed, evidence docs resolved from the layer's file."""
+    if "repos" in layer:
+        sys.exit(f"{path}: repos is a block of {KIP_HOME / 'config.json'} for one repository's settings; "
+                 f"it can't sit in a repo's config or inside another repos block")
+    unknown = set(layer) - set(SURFACES) - {"default_destination", "workflow", "dashboard"}
+    if unknown:
+        sys.exit(f"{path}: unknown surface kind {', '.join(sorted(unknown))}; valid: {', '.join(SURFACES)}")
+    stages = (layer.get("workflow") or {}).get("skills") or {}
+    if not mine and isinstance(stages, dict) and \
+            any(isinstance(v, dict) and "alternatives" in v for v in stages.values()):
+        sys.exit(f"{path}: workflow.skills alternatives are an allowlist for this machine; "
+                 f"set them in {KIP_HOME / 'config.json'}, not here")
+    for old, new in HOST_ALIASES.items():
+        if old in (layer.get("hosts") or {}):
+            v = layer["hosts"].pop(old)  # None removes the host, as for any key
+            layer["hosts"][new] = v if v is None else merge(v, layer["hosts"].get(new) or {})
+    for entry in (layer.get("evidence") or {}).values():
+        if entry and entry.get("doc"):
+            entry["doc"] = str((path.parent / entry["doc"]).resolve())
+    return layer
 
 
 def validate(cfg):

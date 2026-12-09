@@ -368,6 +368,35 @@ def main():
         write(repo / ".kip" / "config.json", {"hosts": {"cursor": None}})
         assert "grok-build" not in json.loads(kip("config"))["hosts"]
 
+        # Your config's repos.<name> applies in that repository only, worktrees included, after your layer and
+        # before the repo's own; its docs resolve from your config's folder.
+        write(home / ".kip" / "config.json", {"default_destination": "linear", "repos": {
+            "repo": {"workflow": {"stages": ["tidy", "review", "house"]}, "default_destination": "jira",
+                     "evidence": {"house": {"doc": "repos/repo/house.md"}}},
+            "other": {"workflow": {"stages": []}}}})
+        write(repo / ".kip" / "config.json", {"default_destination": "local"})
+        cfg = json.loads(kip("config"))
+        assert cfg["workflow"]["stages"] == ["tidy", "review", "house"] and cfg["default_destination"] == "local", cfg
+        assert cfg["evidence"]["house"]["doc"] == str((home / ".kip" / "repos" / "repo" / "house.md").resolve()), cfg
+        (repo / ".kip" / "config.json").unlink()
+        assert json.loads(kip("config"))["default_destination"] == "jira"
+        g = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", *g, "commit", "-q", "--allow-empty", "-m", "init"], cwd=repo, check=True)
+        subprocess.run(["git", "worktree", "add", "-q", str(Path(tmp, "repo-wt"))], cwd=repo, check=True)
+        r = subprocess.run([sys.executable, str(ROOT / "kip.py"), "config"], cwd=Path(tmp, "repo-wt"), env=env,
+                           capture_output=True, encoding="utf-8", check=True)
+        assert json.loads(r.stdout)["workflow"]["stages"] == ["tidy", "review", "house"], r.stdout
+        subprocess.run(["git", "worktree", "remove", "--force", str(Path(tmp, "repo-wt"))], cwd=repo, check=True)
+        for bad, msg in [({"repos": {"repo": {"repos": {}}}}, "can't sit in a repo's config or inside another repos"),
+                         ({"repos": {"repo": "tidy"}}, "repos must map a repository's folder name to a config layer"),
+                         ({"repos": {"repo": {"stages": []}}}, "unknown surface kind stages")]:
+            write(home / ".kip" / "config.json", bad)
+            assert msg in kip("config", ok=False), msg
+        write(home / ".kip" / "config.json", {"destinations": {"linear": {"env": {"LINEAR_API_KEY": "MY_LINEAR"}}},
+                                              "default_destination": "linear"})
+        write(repo / ".kip" / "config.json", {"repos": {"repo": {}}})
+        assert "can't sit in a repo's config" in kip("config", ok=False)
+
         # Doctor: missing names the aliased env var; MCP/tool surfaces are never "ready" from a script.
         write(repo / ".kip" / "config.json", {"connectors": {"linear-mcp": {"kind": "mcp"}},
                                               "destinations": {"tracker": {"via": "linear-mcp"}}})
