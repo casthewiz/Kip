@@ -143,7 +143,7 @@ def holds(rec):
     """This checkout has the run's code: its branch is checked out here (git checks a branch out in one worktree
     at a time) or, for a run started on a detached HEAD, this is the worktree it started in."""
     branch, top = here()
-    return repo_name() == rec["repo"] and (branch == rec["branch"] if rec.get("branch") else rec.get("worktree") == top)
+    return repo_name() == rec["repo"] and (branch == rec["branch"] if rec.get("branch") else bool(top) and rec.get("worktree") == top)
 
 
 def github_url():
@@ -270,8 +270,11 @@ def dumps(x):
 
 def branch_run():
     """This branch's newest run: the last one started on it (rowid order; saving a run never moves it), passing
-    over runs a branch of the same name left behind. On a detached HEAD, this worktree's newest branchless run."""
+    over runs a branch of the same name left behind. On a detached HEAD, this worktree's newest branchless run.
+    Outside a checkout, none: every run started outside one would match."""
     branch, top = here()
+    if not top:
+        return None
     for repo, rid in db().execute("SELECT repo, id FROM runs WHERE repo = ? AND branch IS ? ORDER BY rowid DESC",
                                   (repo_name(), branch)).fetchall():
         rec = load(ROOT / repo / rid)

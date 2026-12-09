@@ -1373,6 +1373,11 @@ def main():
         fsh("git", "checkout", "-q", "--detach")
         assert "no receipt run" in frc("path", ok=False)
         fsh("git", "checkout", "-q", base)
+        # Outside a checkout no run is the folder's: a run started there would otherwise be every later session's.
+        bare = Path(tmp, "not-a-repo")
+        bare.mkdir()
+        rc("init", cwd=bare)
+        assert "no receipt run" in rc("path", ok=False, cwd=bare)
         # A session's start is kept per worktree. One that started in a main checkout with uncommitted edits and
         # moved into a worktree made after it started is judged there from the worktree as it was created:
         # nothing done there yet passes, an edit or a commit there needs a run, the main checkout's edits don't count.
