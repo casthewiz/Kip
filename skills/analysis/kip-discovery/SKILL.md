@@ -126,10 +126,44 @@ from a migration across six components ask different things of a reviewer.
 
 Method: the parts follow change-level (just-in-time) risk research,
 [Kamei et al. 2013](https://sail.cs.queensu.ca/data/pdfs/TSE_ALarge-ScaleEmpiricalStudyOfJust-in-TimeQualityAssurance.pdf).
-The weights and cut points are priors, not fitted. Once a repo has outcomes
-to fit them to (reverts, incident-linked PRs, review rounds), refit them the
-way that research does, with logistic regression. This is background for the
-skill; don't cite it in the report.
+The weights above are priors; a repo's own history can replace them (next
+section). The cut points stay priors. This is background for the skill;
+don't cite it in the report.
+
+## Calibrate
+
+Every scoring is saved to `kip.db`, per repo (`owner/name`): the signals, the
+parts, the files and the merge date. What became of each PR is recorded beside
+it as an **outcome**, and `fit` turns the two into that repo's own weights.
+
+1. **Build the history.** `python3 $D --last 300` scores and saves the last 300
+   merged PRs. Rescoring a PR replaces its row.
+2. **Label what the history shows.** `python3 $D label` records a `revert`
+   for each PR another PR reverted, and a `fix_followup` for the most recent
+   earlier PR that touched a file a fix touched within 30 days (`--days`).
+3. **Add what only other systems know.** Incidents, rollbacks, hotfixes:
+   ```bash
+   python3 $D outcome --pr 123 --kind incident --source incident.io --value INC-42
+   ```
+   Any `--kind` is stored; `fit` counts `revert`, `fix_followup` and
+   `incident` as the change having gone wrong. Others (`review_rounds`) are
+   kept for later.
+4. **Fit.** `python3 $D fit` regresses gone-wrong on the four parts
+   (logistic regression) and saves the coefficients, floored at 0 and scaled
+   to sum to 1, as the repo's weights. It refuses below 50 scored PRs or 10
+   that went wrong. It reports `auc`, how well the fit ranks the history it
+   was fitted on: 0.5 is chance.
+5. **Use it.** Scoring uses the repo's latest model; the `model` column says
+   which (`prior` or the date fitted). `python3 $D model` prints the weights.
+
+A fitted weight of 0 means that part didn't predict trouble in this repo's
+history, not that it doesn't matter to a reviewer. Say so when reporting a
+score from a fitted model.
+
+`fix_followup` leans toward large, spread-out PRs: the more files a PR
+touches, the more chances a later fix shares one. A model fitted on it alone
+overstates size and diffusion. Outcomes from outside the diff (`incident`,
+`revert`) correct for that, so add them where a repo has them.
 
 ## Boundaries
 

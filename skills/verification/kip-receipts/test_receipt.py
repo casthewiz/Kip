@@ -1980,7 +1980,7 @@ def main():
         odd = Path(tmp, "fresh dir #1" + ("?" if os.name != "nt" else ""))  # Windows refuses a ? in a name
         fresh = {"KIP_RECEIPTS_DIR": str(odd)}  # a path a hand-built file: URI would break on
         assert rc("db", extra_env=fresh) == f"{odd / 'kip.db'} · not created yet"
-        assert rc("db", "--migrate", extra_env=fresh).endswith("kip.db · schema v3 of 3 · 0 runs")
+        assert rc("db", "--migrate", extra_env=fresh).endswith("kip.db · schema v4 of 4 · 0 runs")
         upgrade = f"""import sys
 sys.path.insert(0, {str(SCRIPT.parent)!r})
 import receipt
@@ -1989,7 +1989,7 @@ receipt._db = None
 receipt.SCHEMA.append("ALTER TABLE runs ADD COLUMN note TEXT")
 con = receipt.db()
 print(con.execute("PRAGMA user_version").fetchone()[0], con.execute("SELECT id, note FROM runs").fetchall())"""
-        assert sh(sys.executable, "-c", upgrade, extra_env=fresh) == "4 [('r1', None)]"
+        assert sh(sys.executable, "-c", upgrade, extra_env=fresh) == "5 [('r1', None)]"
         # Upgrading a v1 kip.db leaves `sessions` as an older Kip (another checkout's hooks) writes it: that still
         # works, and its rows read as starts in an unknown worktree.
         v1 = f"""import sys

@@ -209,6 +209,14 @@ SCHEMA = [  # one entry per version: append a new one, never edit a shipped one
     # What a session referenced (issues and sources, as the dashboard folds them), kept after its event log is swept.
     """CREATE TABLE refs (repo TEXT NOT NULL, session TEXT NOT NULL DEFAULT '', run TEXT, kind TEXT NOT NULL, name TEXT NOT NULL,
                           via TEXT, count INTEGER NOT NULL, first TEXT, last TEXT, PRIMARY KEY (repo, session, kind, name))""",
+    # kip-discovery's per-repo record: each PR's signals and score, what became of it, and the weights fitted to that.
+    # repo is GitHub's owner/name, since PR numbers belong to it; sha is '' for a PR scored at its head.
+    """CREATE TABLE discovery_scores (repo TEXT NOT NULL, pr INTEGER NOT NULL, sha TEXT NOT NULL, data TEXT NOT NULL,
+                                      PRIMARY KEY (repo, pr, sha));
+    CREATE TABLE discovery_outcomes (repo TEXT NOT NULL, pr INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL,
+                                     PRIMARY KEY (repo, pr, kind));
+    CREATE TABLE discovery_models (repo TEXT NOT NULL, fitted_at TEXT NOT NULL, data TEXT NOT NULL,
+                                   PRIMARY KEY (repo, fitted_at))""",
 ]
 _db, _imported = None, (0, 0)
 
