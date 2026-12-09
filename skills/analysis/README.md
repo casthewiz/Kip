@@ -18,6 +18,7 @@ Effort sets depth:
 | Skill | Purpose |
 | --- | --- |
 | [kip-decompose](kip-decompose/SKILL.md) | Understand a problem statement and break it into units of work |
+| [kip-discovery](kip-discovery/SKILL.md) | Understand a written change: its size, reach, structural novelty and intent |
 
 Add more as `analysis/<name>/SKILL.md`; `kip.py install` (see docs/install.md)
 picks them up automatically.
