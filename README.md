@@ -37,6 +37,7 @@ opened it.
 | Skill | Purpose |
 | --- | --- |
 | [kip-decompose](skills/analysis/kip-decompose/SKILL.md) | Understand a problem and break it into units of work |
+| [kip-discovery](skills/analysis/kip-discovery/SKILL.md) | Score and classify a PR's complexity before review, from size, reach, structure and intent |
 | [kip-messy-bun](skills/implementation/kip-messy-bun/SKILL.md) | Laziest solution that actually works |
 | [kip-marie-kondo](skills/implementation/kip-marie-kondo/SKILL.md) | Tidy the current branch diff before a PR |
 | [kip-objection](skills/verification/kip-objection/SKILL.md) | Adversarial review that runs the same way on every host |
