@@ -156,7 +156,7 @@ OWNERS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID"}  # hos
 
 
 def writer():
-    """The agent session running this command, from its shell; None where the host doesn't say (Cursor). One host
+    """The agent session running this command, from its shell; None where the host doesn't say (Grok Build). One host
     started from the other's shell inherits its variable too, so then the nearest host process up the tree decides."""
     found = [k for k in OWNERS.values() if os.environ.get(k)]
     if len(found) > 1:
@@ -1403,7 +1403,7 @@ def worktree_policy():
 def use_a_worktree(where):
     return (f"kip: {where} is in the main checkout; work in a linked worktree instead: "
             "`python3 ~/.kip/kip/kip.py worktree new NAME` (prints its path), or your host's own "
-            "(`claude --worktree`, EnterWorktree, a Cursor or Codex worktree), then make the change there.")
+            "(`claude --worktree`, EnterWorktree, a Grok Build or Codex worktree), then make the change there.")
 
 
 NUDGES = ROOT / "nudges"  # <session id>: nudged once off a main checkout; <session id>.<stage>: that skill is settled
@@ -1526,7 +1526,7 @@ def gate(a, hook):
     """(blocked, message) for this branch's run; anything that isn't this branch's changed work passes."""
     if looping(hook):  # already nudged once this turn; never loop
         return False, NUDGED
-    if hook.get("status") in ("aborted", "error"):  # Cursor: the user stopped it, or it crashed; don't re-prompt
+    if hook.get("status") in ("aborted", "error"):  # Grok Build: the user stopped it, or it crashed; don't re-prompt
         return False, f"check: turn {hook['status']}"
     due = skills_due(hook, ("decompose", "tidy")) if a.hook == "stop" and session_changed(hook) else ""
     return with_due(due, *branch_gate(a, hook))
@@ -1591,13 +1591,13 @@ def hook_cwd(hook):
 
 
 def looping(hook):
-    """The host's stop hook already fired once this turn (Claude Code's stop_hook_active, Cursor's loop_count)."""
+    """The host's stop hook already fired once this turn (Claude Code's stop_hook_active, Grok Build's loop_count)."""
     return hook.get("stop_hook_active") or hook.get("loop_count")
 
 
 def tool_input(hook):
     ti = hook.get("tool_input")
-    if isinstance(ti, str):  # Cursor's beforeMCPExecution sends it as JSON text
+    if isinstance(ti, str):  # Grok Build's beforeMCPExecution sends it as JSON text
         try:
             ti = json.loads(ti)
         except ValueError:
@@ -1790,7 +1790,7 @@ EDITS = {"Edit", "MultiEdit", "Write", "NotebookEdit", "afterFileEdit", "apply_p
 PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+?)\s*$", re.M)  # Codex's apply_patch
 HOST = None  # check --host: the host the event log names
 SAID = 20000  # a prompt or reply is kept whole up to here, for the dashboard to read back
-# Reading one, even mid-command, is using that skill (Cursor has no skill hook)
+# Reading one, even mid-command, is using that skill (Grok Build has no skill hook)
 SKILL_FILE = re.compile(r"/skills/(?:[^\s;|&'\"`]*/)?([\w.-]+)/SKILL\.md(?![\w.-])")
 SHELL_WRITE = re.compile(r"(?:>|\btee(?:\s+-\S+)*)\s*\S*SKILL\.md|\bsed\s+(?:-\S+\s+)*-i")  # in one shell command
 ISSUE_KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d+\b")
@@ -1803,7 +1803,7 @@ FIGMA = [re.compile(rf'"{k}": "([\w:;-]+)"') for k in ("fileKey", "nodeId")]
 
 
 def used_skill(tool, what):
-    """The skill a tool call uses: a Skill call, or reading its SKILL.md (Cursor has no skill hook); editing one isn't,
+    """The skill a tool call uses: a Skill call, or reading its SKILL.md (Grok Build has no skill hook); editing one isn't,
     nor is a shell command writing one."""
     if tool in EDITS:
         return None
@@ -1817,7 +1817,7 @@ def append_event(payload, **fields):
     try:
         e = {"at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
              "session": session_id(payload),
-             "host": HOST or ("cursor" if "workspace_roots" in payload else "claude"), **fields}
+             "host": HOST or ("grok-build" if "workspace_roots" in payload else "claude"), **fields}
         EVENTS.mkdir(parents=True, exist_ok=True)
         with open(EVENTS / f"{e['at'][:10]}.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
@@ -1828,7 +1828,7 @@ def append_event(payload, **fields):
 def log_tool(hook, kind="tool"):
     """A tool call, or Claude Code asking to approve one: its name and a short, redacted line of what it was asked
     to do. No git: this runs on every call."""
-    if str(hook.get("tool_name")).startswith("MCP:"):  # Cursor's preToolUse has no server; beforeMCPExecution logs it
+    if str(hook.get("tool_name")).startswith("MCP:"):  # Grok Build's preToolUse has no server; beforeMCPExecution logs it
         return
     ti = tool_input(hook)
     refs = {k: v for k in REFS for d in [ti, *ti.values()] if isinstance(d, dict) for v in [d.get(k)]
@@ -1977,7 +1977,7 @@ def fold(rows, e):
                               "worktree": None, "linked": False, "worktrees": {},
                               "runs": [], "skills": [], "blocked": 0, "pr": False, "stage": None, "reached": [],
                               "tool": None, "sources": {}, "issues": {}, "started_only": True})
-    late = e.get("hook") == "response" and r.get("hook") == "stop"  # Cursor's reply can land just after its stop
+    late = e.get("hook") == "response" and r.get("hook") == "stop"  # Grok Build's reply can land just after its stop
     r.update({k: e[k] for k in ("host", "repo", "github", "branch", "run") if e.get(k)}, last=e["at"],
              hook="stop" if late else e.get("hook"), started_only=r["started_only"] and e.get("hook") == "start")
     if e.get("worktree"):  # where its last gate fired: a linked worktree, or the main checkout
@@ -2151,7 +2151,7 @@ def finish(rows):
     stages it has claims for."""
     now, out = datetime.datetime.now(datetime.timezone.utc), []
     for r in rows.values():
-        if r.pop("started_only"):  # Cursor starts a session for each empty composer; the prompt gets another
+        if r.pop("started_only"):  # Grok Build starts a session for each empty composer; the prompt gets another
             continue
         recs = [rec for rec in map(stored, r["runs"]) if rec]
         if recs and all(x.get("orphaned") for x in recs):  # its work was set aside
@@ -2182,7 +2182,7 @@ MOOD_RANK = ["failure", "asking", "working", "success", "waiting"]  # which sess
 
 def on_user(r):
     """Whether a session waits on its user: a tool call waiting on their approval, or a question to them (Claude
-    Code's AskUserQuestion, Cursor's AskQuestion, Codex's request_user_input or, in codex exec,
+    Code's AskUserQuestion, Grok Build's AskQuestion, Codex's request_user_input or, in codex exec,
     request_user_input_async). Either lasts until the session's next event."""
     return r.get("hook") == "ask" or r.get("hook") == "tool" and bool(ASKED.match(r.get("tool") or ""))
 
@@ -2227,8 +2227,8 @@ def cmd_serve(a):
     rows, timelines, streams, lock = {}, {}, set(), threading.Lock()
     reading = threading.Lock()  # request threads share one kip.db connection; one read transaction at a time
     offsets, partial, live = {}, {}, {"busy": time.time()}
-    renderers = {}  # each Cursor renderer.log, and how far it's been read
-    cursor_logs = [Path(os.path.expandvars(d)).expanduser() for d in kip.load()["hosts"].get("cursor", {}).get("logs", [])]
+    renderers = {}  # each Grok Build renderer.log, and how far it's been read
+    cursor_logs = [Path(os.path.expandvars(d)).expanduser() for d in kip.load()["hosts"].get("grok-build", {}).get("logs", [])]
 
     def sweep():
         cutoff = str(datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=KEEP_DAYS))
@@ -2272,10 +2272,10 @@ def cmd_serve(a):
                     live["busy"] = time.time()
 
     def approvals(skip=False):
-        """Cursor runs no hook when it asks to run a command; its renderer log notes the ask and the resume after,
+        """Grok Build runs no hook when it asks to run a command; its renderer log notes the ask and the resume after,
         by session. Logged as events for sessions the log already has; skip passes over what's there already."""
         for root in cursor_logs:
-            launches = sorted(root.glob("*")) if root.is_dir() else []  # one folder per Cursor launch
+            launches = sorted(root.glob("*")) if root.is_dir() else []  # one folder per Grok Build launch
             for p in launches[-1].glob("window*/renderer.log") if launches else []:
                 try:
                     size = p.stat().st_size
@@ -2472,7 +2472,7 @@ def cmd_serve(a):
 
 
 def cmd_check(a):
-    """The gate host hooks and CI call. Claude Code and Codex: exit 2 blocks, reasons on stderr. Cursor (its
+    """The gate host hooks and CI call. Claude Code and Codex: exit 2 blocks, reasons on stderr. Grok Build (its
     events carry workspace_roots): JSON on stdout, a follow-up message at stop, a deny before a PR or a gated edit."""
     global HOST
     HOST = a.host
@@ -2486,7 +2486,7 @@ def cmd_check(a):
              "response": lambda h: log_said(h, "response", h.get("text")), "end": session_end}[a.hook](hook)
         except Exception:
             pass
-        if isinstance(hook, dict) and "workspace_roots" in hook:  # Cursor reads a JSON answer, even if logging failed
+        if isinstance(hook, dict) and "workspace_roots" in hook:  # Grok Build reads a JSON answer, even if logging failed
             print(json.dumps({"continue": True} if a.hook == "prompt" else {}))
         return
     hook = {}
@@ -2505,7 +2505,7 @@ def cmd_check(a):
             a.hook in ("stop", "subagent") and not looping(hook)
         msg = (f"kip-receipts: the gate crashed ({type(err).__name__}: {err}). "
                "Fix it or tell the user; don't work around it.")
-    if a.hook == "stop":  # Claude Code's reply; Cursor sends its own on afterAgentResponse
+    if a.hook == "stop":  # Claude Code's reply; Grok Build sends its own on afterAgentResponse
         log_said(hook, "response", hook.get("last_assistant_message"))
     if a.hook and (a.hook != "pr" or opens_pr(hook)) and (a.hook != "edit" or blocked):  # the tool hook logs the rest
         log_gate(a.hook, hook, blocked, msg)
@@ -2654,7 +2654,7 @@ def main():
     g = s.add_mutually_exclusive_group()
     g.add_argument("--hook", choices=["start", "stop", "subagent", "pr", "edit", "tool", "ask", "prompt", "response", "end"], help="read a host hook's JSON event from stdin")
     g.add_argument("--pr", help="check the ledger published on this pull request (CI; needs gh)")
-    s.add_argument("--host", help="the host whose hook this is (codex), for the event log; default claude, or cursor "
+    s.add_argument("--host", help="the host whose hook this is (codex), for the event log; default claude, or grok-build "
                                   "when its event has workspace_roots")
     s.set_defaults(fn=cmd_check)
 

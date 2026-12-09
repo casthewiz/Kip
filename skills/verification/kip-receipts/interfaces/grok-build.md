@@ -1,6 +1,6 @@
-# Cursor (host)
+# Grok Build (host)
 
-Cursor's agent drives its built-in browser with the `browser_*` tools
+Grok Build's agent drives its built-in browser with the `browser_*` tools
 (the bundled cursor-browser-automation extension). The browser keeps its
 own sign-ins: the first time a site asks, the user signs in there.
 
@@ -29,6 +29,7 @@ download, target, and browser-wide methods; `browser_fill` and
 re-renders, so run the three calls back to back.
 
 Last verified: 2026-10-19, read from Cursor's bundled extension (tool names,
-`browser_cdp`'s schema and refusals). Not yet run in Cursor: the first
+`browser_cdp`'s schema and refusals); Grok Build 3.33 ships the same
+cursor-browser-automation extension. Not yet run there: the first
 upload there settles whether `DOM.setFileInputFiles` is allowed; update this
 line with what happened.

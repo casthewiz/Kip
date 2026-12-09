@@ -360,6 +360,13 @@ def main():
         assert cfg["destinations"]["linear"]["env"] == {"LINEAR_API_KEY": "MY_LINEAR"}, cfg
         assert cfg["evidence"]["api"]["doc"] == str((repo / ".kip" / "api.md").resolve()), cfg
         assert cfg["evidence"]["generic"]["doc"].startswith(str(ROOT)), cfg
+        # A layer still naming Cursor's old host key lands on grok-build; null still removes it.
+        write(repo / ".kip" / "config.json", {"hosts": {"cursor": {"skills": "~/elsewhere"}}})
+        hosts = json.loads(kip("config"))["hosts"]
+        assert "cursor" not in hosts and hosts["grok-build"]["skills"] == "~/elsewhere", hosts
+        assert hosts["grok-build"]["project_skills"] == ".cursor/skills", hosts
+        write(repo / ".kip" / "config.json", {"hosts": {"cursor": None}})
+        assert "grok-build" not in json.loads(kip("config"))["hosts"]
 
         # Doctor: missing names the aliased env var; MCP/tool surfaces are never "ready" from a script.
         write(repo / ".kip" / "config.json", {"connectors": {"linear-mcp": {"kind": "mcp"}},
@@ -466,7 +473,7 @@ def main():
             in out, out
         assert f"receipts\n  {kipdb} · schema v3 of 3 · 1 runs" in kip("doctor")
         first = settings.read_text(encoding="utf-8")
-        assert "cursor: skipped, missing ~/.cursor" in out, out
+        assert "grok-build: skipped, missing ~/.cursor" in out, out
         for d in (home / ".kip" / "skills", home / ".claude" / "skills"):
             assert sorted(p.name for p in d.iterdir()) == skills, d
             assert all(p.is_symlink() and ROOT in p.resolve().parents for p in d.iterdir())
@@ -493,7 +500,7 @@ def main():
         assert "claude-code    ready · hooks not installed" in kip("doctor")
         kip("install", "--host", "claude-code")
         assert settings.read_text(encoding="utf-8") == first, "install didn't add the missing hook"
-        assert "cursor         missing ~/.cursor · hooks not installed (run install)" in kip("doctor")
+        assert "grok-build     missing ~/.cursor · hooks not installed (run install)" in kip("doctor")
         settings.write_text("{not json", encoding="utf-8")
         assert "fix it before installing hooks" in kip("install", "--host", "claude-code", ok=False)
         assert settings.read_text(encoding="utf-8") == "{not json"
@@ -512,22 +519,22 @@ def main():
         kip("install", "--host", "claude-code")
         assert not stale.is_symlink() and (home / ".claude" / "skills" / "mine").is_dir()
 
-        # --host forces an undetected host; --project links into the repo instead.
+        # --host forces an undetected host (cursor is grok-build's old name); --project links into the repo instead.
         out = kip("install", "--host", "cursor")
         assert "rules: Paste" in out and len(list((home / ".cursor" / "skills").iterdir())) == len(skills), out
-        # With Cursor's state DB present, rules go into its User Rules value, once, beside the user's own.
+        # With the state DB Grok Build keeps from Cursor present, rules go into its User Rules value, once, beside the user's own.
         db = home / ".config" / "Cursor" / "User" / "globalStorage" / "state.vscdb"
         db.parent.mkdir(parents=True)
         with connect(db) as con:
             con.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
             con.execute("INSERT INTO ItemTable VALUES ('aicontext.personalContext', 'my own rule')")
-        assert "rules: written to" in kip("install", "--host", "cursor")
-        assert "rules: already in" in kip("install", "--host", "cursor")
+        assert "rules: written to" in kip("install", "--host", "grok-build")
+        assert "rules: already in" in kip("install", "--host", "grok-build")
         with connect(db) as con:
             value = con.execute("SELECT value FROM ItemTable WHERE key = 'aicontext.personalContext'").fetchone()[0]
         assert value.startswith("my own rule\n\n<!-- kip rules: ") and value.count("<!-- /kip rules -->") == 1, value
         assert RULES.read_text(encoding="utf-8").strip() in value
-        # Cursor hooks: flat entries in hooks.json with the version Cursor expects, beside the user's own.
+        # Grok Build hooks: flat entries in ~/.cursor/hooks.json with the version it expects, beside the user's own.
         cursor_hooks = home / ".cursor" / "hooks.json"
         on = json.loads(cursor_hooks.read_text(encoding="utf-8"))
         assert on["version"] == 1 and on["hooks"]["stop"] == [{"command": f"{PY} {RECEIPT_Q} check --hook stop"}], on
@@ -539,20 +546,20 @@ def main():
         assert on["hooks"]["afterAgentResponse"][0]["command"].endswith("check --hook response"), on
         on["hooks"]["stop"].insert(0, {"command": "say hi"})
         write(cursor_hooks, on)
-        kip("install", "--host", "cursor")
+        kip("install", "--host", "grok-build")
         assert json.loads(cursor_hooks.read_text(encoding="utf-8"))["hooks"]["stop"] == on["hooks"]["stop"], cursor_hooks.read_text(encoding="utf-8")
-        assert "cursor         ready · hooks installed · rules current" in kip("doctor")
+        assert "grok-build     ready · hooks installed · rules current" in kip("doctor")
         assert on["hooks"]["sessionStart"][0]["command"].endswith("check --hook start"), on
-        # Cursor holds a copy of the rules, so doctor says when it's behind rules/user-rules.md.
+        # Grok Build holds a copy of the rules, so doctor says when it's behind rules/user-rules.md.
         with connect(db) as con:
             con.execute("UPDATE ItemTable SET value = replace(value, 'Lazy senior developer', 'Old rule')")
         assert "rules stale (run install)" in kip("doctor")
-        kip("install", "--host", "cursor")
+        kip("install", "--host", "grok-build")
         assert "rules current" in kip("doctor")
         # A block whose line endings an editor changed is still Kip's: replaced, never doubled.
         with connect(db) as con:
             con.execute("UPDATE ItemTable SET value = replace(value, char(10), char(13) || char(10))")
-        kip("install", "--host", "cursor")
+        kip("install", "--host", "grok-build")
         with connect(db) as con:
             value = con.execute("SELECT value FROM ItemTable WHERE key = 'aicontext.personalContext'").fetchone()[0]
         assert value.count("<!-- /kip rules -->") == 1 and "rules current" in kip("doctor"), value
@@ -646,12 +653,12 @@ def main():
 
         # The conversation switch: install saves it into the user's layer (the repo's with --project),
         # beside what's already there; no flag leaves it as it was.
-        kip("install", "--host", "cursor", "--no-conversation")
+        kip("install", "--host", "grok-build", "--no-conversation")
         user = json.loads((home / ".kip" / "config.json").read_text(encoding="utf-8"))
         assert user["dashboard"] == {"conversation": False} and user["default_destination"] == "linear", user
-        kip("install", "--host", "cursor")
+        kip("install", "--host", "grok-build")
         assert json.loads(kip("config"))["dashboard"]["conversation"] is False
-        kip("install", "--host", "cursor", "--project", "--conversation")
+        kip("install", "--host", "grok-build", "--project", "--conversation")
         assert json.loads(kip("config"))["dashboard"]["conversation"] is True
         assert "not allowed with" in kip("install", "--conversation", "--no-conversation", ok=False)
         kip("install", "--project")
@@ -712,7 +719,7 @@ def main():
             return rules, [f.read_text(encoding="utf-8") if f.exists() else None for f in files]
 
         before = snapshot()
-        kip("install", "--host", "claude-code", "--host", "cursor", HOME=str(home), USERPROFILE=str(home))
+        kip("install", "--host", "claude-code", "--host", "grok-build", HOME=str(home), USERPROFILE=str(home))
         assert snapshot() != before and (home / ".cursor" / "hooks.json").exists()
         out = kip("uninstall", HOME=str(home), USERPROFILE=str(home))
         kept = home / ".kip" / "receipts" / "kip.db"

@@ -74,6 +74,7 @@ def python(platform=sys.platform):
 GIT_HOOKS = ("post-commit", "post-merge", "post-checkout", "post-rewrite")
 GIT_HOOK = f"#!/bin/sh\n# kip: re-sync every host after this repo changes\n{python()} {shlex.quote(str(ROOT / 'kip.py'))} install >/dev/null 2>&1\nexit 0\n"
 SURFACES = ("hosts", "connectors", "evidence", "destinations", "setup")
+HOST_ALIASES = {"cursor": "grok-build"}  # Grok Build is Cursor renamed: same ~/.cursor, same state.vscdb
 CONNECTOR_KINDS = ("mcp", "tool")
 POLICIES = ("off", "nudge", "required")
 ASK = {"decompose": "`/kip-decompose` (lite is enough for a small change)",  # workflow.skills' stages, as a gate asks
@@ -144,6 +145,10 @@ def load():
                 any(isinstance(v, dict) and "alternatives" in v for v in stages.values()):
             sys.exit(f"{path}: workflow.skills alternatives are an allowlist for this machine; "
                      f"set them in {KIP_HOME / 'config.json'}, not here")
+        for old, new in HOST_ALIASES.items():
+            if old in (layer.get("hosts") or {}):
+                v = layer["hosts"].pop(old)  # None removes the host, as for any key
+                layer["hosts"][new] = v if v is None else merge(v, layer["hosts"].get(new) or {})
         for entry in (layer.get("evidence") or {}).values():
             if entry and entry.get("doc"):
                 entry["doc"] = str((path.parent / entry["doc"]).resolve())
@@ -393,7 +398,7 @@ def install_rules_copy(rules, store):
 
 def is_kip(group):
     """Kip's hook groups are the ones calling receipt.py check, wherever the repo lived when installed.
-    A group nests its commands under `hooks` (Claude Code) or is one command itself (Cursor)."""
+    A group nests its commands under `hooks` (Claude Code) or is one command itself (Grok Build)."""
     return any("kip-receipts/receipt.py check" in h.get("command", "").replace("\\", "/").replace("'", "")
                for h in group.get("hooks", [group]))  # Windows paths, and shlex's quotes
 
@@ -528,6 +533,7 @@ def install_hooks(hooks, path):
 def hosts(a):
     """The hosts named with --host (all of them by default), and the repo root with --project."""
     cfg = load()
+    a.host = [HOST_ALIASES.get(n, n) for n in a.host]
     unknown = set(a.host) - set(cfg["hosts"])
     if unknown:
         sys.exit(f"unknown host {', '.join(sorted(unknown))}; hosts: {', '.join(cfg['hosts'])}")
@@ -631,7 +637,7 @@ def main_of_worktree():
 
 
 def install_git_hooks(d):
-    """Re-run install whenever the repo changes, so the copies (Cursor's rules, the dashboard) and links stay current."""
+    """Re-run install whenever the repo changes, so the copies (Grok Build's rules, the dashboard) and links stay current."""
     d.mkdir(parents=True, exist_ok=True)
     print("git hooks")
     written = []
