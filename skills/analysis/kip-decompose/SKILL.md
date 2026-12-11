@@ -94,10 +94,12 @@ Assumptions: … · Open questions: …                  (ultra; full if any)
 | 2 | Show "No due date" on the invoice form | — | yes | frontend: blank date renders "No due date" | `InvoiceForm.tsx` |
 | 3 | Render empty dates in invoice PDFs | 1 | no | generic: PDF snapshot test passes for null date | `pdf/invoice.ts` |
 
+Stands on: <URL of each Notion spec or Figma file the plan rests on, or `none`>
 Skipped: <speculative units left out, and when they'd be needed>
 Effort: full
 ```
 
+`Stands on` is required at every level: write `none` rather than leave it out.
 Lite drops the Problem section to one line and the Touches column. Then one
 line on where to start: the first unit, or every parallel unit at once.
 
@@ -119,8 +121,10 @@ where kip-receipts requires it. The run records the code as it is now; once
 work lands, the host's hooks won't let the session end while any of these
 claims is unaddressed. If the user changes the plan, start a new run.
 
-Then one `ref` per doc the plan stands on (a Notion spec, a Figma file), so
-the repo keeps where its plans and designs live:
+Then one `ref` per URL on the `Stands on` line, so the repo keeps where its
+plans and designs live. `--kind plan` is a spec or plan doc, `--kind design` a
+design file; issues and reference docs (Linear, API docs) aren't refs to
+declare, Kip records those on its own:
 
 ```bash
 python3 $R ref https://www.notion.so/<page> --kind plan
