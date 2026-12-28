@@ -170,7 +170,7 @@ def check_app():
                 icon = bundle / "Contents" / "Resources" / "Kip.icns"
                 assert icon.read_bytes() == (ROOT / "app" / "macos" / "Kip.icns").read_bytes()
                 link = home / "Applications" / "Kip.app"
-                assert link.is_symlink() and os.readlink(link) == str(bundle), link
+                assert link.is_symlink() and os.path.samefile(link, bundle), link  # Windows' readlink adds a \\?\ prefix
             out = py("kip.copy_dashboard()", f"kip.install_app({plat!r})")  # the copy every install makes
             assert f"up to date: {exe}" in out and calls() == 1 and exe.exists(), out
             assert f"removed {entry}" in py(f"kip.uninstall_app({plat!r})")
