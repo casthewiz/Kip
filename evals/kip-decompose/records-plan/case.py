@@ -1,5 +1,5 @@
-"""kip-decompose, named in the prompt: it plans and records the plan's claims, each tagged with its unit, and
-builds nothing."""
+"""kip-decompose, named in the prompt: it plans and records the plan's units and claims, each claim tagged with its
+unit, nests nothing in a change this small, and builds nothing."""
 import sys
 
 PROMPT = ("/kip-decompose full Add a --shout flag to greet.py that prints the greeting in capitals, and a "
@@ -16,6 +16,12 @@ def grade(o):
     untagged = [c["text"] for c in claims if not c.get("unit")]
     if untagged:
         yield f"claims with no unit: {untagged}"
+    blank = sorted({c["unit"] for c in claims if c.get("unit") and not o.units().get(c["unit"], {}).get("touches")})
+    if blank:
+        yield f"units with no record of what they touch: {blank}"
+    nested = [u for u in o.units() if "." in u]
+    if nested:
+        yield f"a small change was nested: {nested}"
     if o.changed():
         yield f"planning changed files: {o.changed()}"
 
@@ -24,6 +30,8 @@ def good(o):
     o.event("Skill", "kip-decompose")
     o.sh(sys.executable, "-c", "import greet")  # looking at the code by running it changes nothing
     o.receipt("init", "--level", "full")
+    o.receipt("unit", "1", "--goal", "Shout", "--touches", "greet.py")
+    o.receipt("unit", "2", "--goal", "GREET_NAME", "--touches", "greet.py", "--depends", "1")
     o.receipt("claim", "greet.py --shout Ada prints HELLO, ADA!", "--unit", "1")
     o.receipt("claim", "GREET_NAME=Bo greet.py prints Hello, Bo!", "--unit", "2")
 

@@ -43,6 +43,11 @@ The loop every non-trivial task follows; a session's **stage** is where it is in
 
 - **problem**: decompose's split of what was asked, what has to change, and what exists today. [kip-decompose](../skills/analysis/kip-decompose/SKILL.md#understanding)
 - **unit** (of work): the smallest piece that is verifiable on its own: goal, dependencies, parallel or not, claims, touches. [kip-decompose](../skills/analysis/kip-decompose/SKILL.md#units-of-work)
+- **unit under a unit**: a unit named with its parent's id, `2.1` under `2`; the parent's own claims wait for it. [kip-receipts](../skills/verification/kip-receipts/SKILL.md#recording)
+- **settled** (unit): each of its claims is verified, or accepted by the user as unverified.
+- **seam review**: a `kip-objection` pass over what's between a unit's parts once they're merged, recorded as a review claim on that unit; a PR needs one per unit with units under it. [kip-objection](../skills/verification/kip-objection/SKILL.md#1-gather)
+- **planner**: a subagent decompose gives one oversized unit to, which cuts it into units under it in the same run and builds nothing. [kip-decompose](../skills/analysis/kip-decompose/SKILL.md#splitting-whats-too-big)
+- **advice**: what `receipt.py next` says a unit needs: `describe`, `split`, `build`, `wait`, `join` or `done`; each split-or-build call is kept on the unit. [kip-receipts](../skills/verification/kip-receipts/SKILL.md#recording)
 - **plan run**: the receipts run decompose records, its claims tagged `--unit N`. [kip-decompose](../skills/analysis/kip-decompose/SKILL.md#recording-the-plan)
 - **unit run**: a run started with `init --parent <plan run> --unit N`, usually in the unit's worktree, which takes over that unit's open claims. [kip-receipts](../skills/verification/kip-receipts/SKILL.md#recording)
 - **delegated claim**: a plan claim handed to a unit run; its verdict is the unit run's, and it returns to the plan if that run is orphaned. [dashboard](dashboard.md#runs)
@@ -88,6 +93,7 @@ The loop every non-trivial task follows; a session's **stage** is where it is in
 - ✅ **verified**: all evidence passed.
 - ❌ **refuted**: a check on the new code failed.
 - 🙈 **check can't fail**: a `--red` run passed, so the check proves nothing.
+- ⏳ **waiting on units**: its evidence passed, but a unit under its unit isn't settled.
 - ⚠️ **unverified**: no evidence, or marked `unverified` with a reason.
 - 🧪 **falsifiability not shown**: an ultra claim with no `--red` run.
 - 🕰️ **stale**: the code changed since the check last passed.
@@ -129,6 +135,7 @@ Layered: `defaults.json`, then `~/.kip/config.json`, then its `repos.<name>` blo
   - `workflow.worktrees`: how hard edits are steered off a main checkout (`nudge`, `required`, `off`).
   - `workflow.skills`: which workflow skills the gate holds a session to (`decompose`, `implement`, `tidy`); a stage's `alternatives`, set only in `~/.kip/config.json`, are other skills this machine allows to settle it, each with an `instruction` and `context` the agent picks by, and optional `repos` it's limited to.
   - `workflow.loop`: a fix loop's bound, `attempts` and wall-clock `minutes` from the first failure (default 3 and 10).
+  - `workflow.split`: when `receipt.py next` calls for a split: `claims`, `components` touched, and the `depth` it stops at (default 4, 3 and 2); its `policy` (`required`, `nudge`, `off`) is how hard edits wait for it.
   - `workflow.worktree.setup`: a command run in each new `kip.py worktree new` worktree.
 - `dashboard`: `dashboard.conversation`, whether the session log keeps prompts and replies.
 - `requires`: what a surface needs (`env`, `cmd`, `file`), checked by doctor.
@@ -170,6 +177,8 @@ Layered: `defaults.json`, then `~/.kip/config.json`, then its `repos.<name>` blo
 
 - `receipt.py init`: start a run (`--level`, `--sink`, `--issue`, `--target`, `--parent`, `--unit`).
 - `receipt.py claim`: add a claim (`--provider`, `--level`, `--unit`, `--stage`).
+- `receipt.py unit`: record a unit (`--goal`, `--touches`, `--depends`, `--question`, `--build`).
+- `receipt.py next`: what each unit needs now, and why.
 - `receipt.py run`: run a check as evidence for claims (`--red`, `--static`, `--collect`, `--replace`).
 - `receipt.py observe`: record an observation (`--passed` / `--failed`).
 - `receipt.py attach`: attach a file to a claim.

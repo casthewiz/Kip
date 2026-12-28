@@ -208,6 +208,17 @@ required checks stale until they pass on the merged code. A run's destination ca
 added later with `publish --sink`, so a planned run still gets the
 destination question before its first evidence.
 
+**Units under units.** `receipt.py unit 2 --goal "…" --touches src/api/ --depends 1`
+records a unit; `2.1` is a unit under `2`. Unit 2's own claims are then what
+its parts must add up to: they stay ⏳ until every unit under 2 is settled
+(verified, or accepted by the user), whichever run holds it, and a PR waits
+for any unit with no claim. `receipt.py next` says what each unit needs now:
+`describe`, `split`, `build`, `wait`, `join` (check its own claims on the
+merged work and review the seams) or `done`. It calls for a split by `workflow.split`: too many
+claims, too many components touched, nothing recorded about what it touches,
+or an open question. Each split-or-build call is kept on the unit, to compare
+with how the work turned out. `unit 2 --build "why"` keeps a unit whole.
+
 Runs, claims, and evidence live in `~/.kip/receipts/kip.db`, a SQLite
 database (override the folder with `$KIP_RECEIPTS_DIR`); each run's logs,
 patches, specs, and media live beside it in `<repo>/<run-id>/`. Many sessions
@@ -245,6 +256,9 @@ it stays 🗣️ self-reported.
   claim.
 - 🙈 **check can't fail**: a `--red` run passed, so the check proves nothing.
   Write a check that would fail without the change.
+- ⏳ **waiting on units**: its own evidence passed, but a unit under its unit
+  isn't settled. Finish those, then re-run its check on the merged work; a
+  check older than theirs reads 🕰️ stale.
 - ⚠️ **unverified**: no evidence, or marked `unverified` with a reason (needs
   prod credentials, needs hardware, no test harness) and what would verify it.
 - 🧪 **falsifiability not shown**: the claim is at ultra and has no `--red` run.
@@ -420,7 +434,9 @@ before a PR can open:
   to fix, record `claim "Review: no sustained objections" --stage review`
   with its ruling as evidence. Each finding you fix is its own
   `--stage review` claim ("Fixed: …") with a check that shows the fix, so an
-  unfixed finding stays open and blocks the PR.
+  unfixed finding stays open and blocks the PR. A unit with units under it
+  also needs its own, `--stage review --unit 2`: the pass's seam review of
+  what's between its parts. It doesn't stand in for the branch's review.
 
 ## Required checks
 
@@ -446,6 +462,11 @@ the latest run on the current branch.
 
 - **Session start**: the session is told where this branch's run stands,
   and the code as the session found it is remembered.
+- **Splits**: an edit to a file is refused while every unit that touches it
+  is one `next` says to `split` (`workflow.split.policy`: `required`, the
+  default; `nudge` refuses once per session or subagent and unit; `off`).
+  Split it, or keep it whole with `unit N --build "why"`. A unit that hasn't
+  been recorded with `receipt.py unit` holds nothing up.
 - **Stop**: once code has changed since the run's `init` or since the
   session started, finishing a turn is blocked while any claim has neither
   evidence nor an `unverified` reason, has 🕰️ stale evidence, or is a
@@ -466,7 +487,9 @@ the latest run on the current branch.
   (`required`, which also blocks a stop after the session changed the main
   checkout), or never (`off`). Move the work to a worktree; don't work
   around it.
-- **Subagents**: a worktree-isolated subagent (Claude Code's
+- **Subagents**: a subagent's edits wait for its own `kip-messy-bun`, since it
+  starts without what its parent read (a fork doesn't); the parent's
+  `kip-decompose` counts for it, and splits hold it to the same plan. A worktree-isolated subagent (Claude Code's
   `isolation: worktree`, in `.claude/worktrees/agent-<id>`) is gated at its
   stop like a session in that worktree: changed code needs a run there (often
   `init --parent <plan run> --unit N`), with its claims addressed. A subagent
