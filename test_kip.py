@@ -170,7 +170,7 @@ def check_app():
                 icon = bundle / "Contents" / "Resources" / "Kip.icns"
                 assert icon.read_bytes() == (ROOT / "app" / "macos" / "Kip.icns").read_bytes()
                 link = home / "Applications" / "Kip.app"
-                assert link.is_symlink() and os.readlink(link) == str(bundle), link
+                assert link.is_symlink() and os.path.samefile(link, bundle), link  # Windows' readlink adds a \\?\ prefix
             out = py("kip.copy_dashboard()", f"kip.install_app({plat!r})")  # the copy every install makes
             assert f"up to date: {exe}" in out and calls() == 1 and exe.exists(), out
             assert f"removed {entry}" in py(f"kip.uninstall_app({plat!r})")
@@ -196,23 +196,24 @@ def check_app():
 
         # macOS and Linux: an out-of-date binary is quit and started again. The fake cargo then replaces the
         # script with a non-executable, so the start fails and says so.
-        mac = launched("darwin")
-        mac.parent.mkdir(parents=True)
-        mac.write_text("#!/bin/sh\nexit 0\n")
-        mac.chmod(0o755)
-        (binary.parent.parent / "kip-app.stamp").write_text("old")
-        out = py("kip.install_app('darwin')")
-        assert "quit the running kip-app" in out and "not started again" in out, out
-        shutil.rmtree(home / ".kip", ignore_errors=True)
+        if os.name != "nt":  # no shebangs there
+            mac = launched("darwin")
+            mac.parent.mkdir(parents=True)
+            mac.write_text("#!/bin/sh\nexit 0\n")
+            mac.chmod(0o755)
+            (binary.parent.parent / "kip-app.stamp").write_text("old")
+            out = py("kip.install_app('darwin')")
+            assert "quit the running kip-app" in out and "not started again" in out, out
+            shutil.rmtree(home / ".kip", ignore_errors=True)
 
-        # The bare binary the bundle replaces is quit too, or the upgrade leaves it holding the lock.
-        binary.parent.mkdir(parents=True)
-        binary.write_text("#!/bin/sh\nexit 0\n")
-        binary.chmod(0o755)
-        (binary.parent.parent / "kip-app.stamp").write_text("old")
-        out = py("kip.install_app('darwin')")
-        assert "quit the running kip-app" in out and "not started again" in out, out
-        shutil.rmtree(home / ".kip", ignore_errors=True)
+            # The bare binary the bundle replaces is quit too, or the upgrade leaves it holding the lock.
+            binary.parent.mkdir(parents=True)
+            binary.write_text("#!/bin/sh\nexit 0\n")
+            binary.chmod(0o755)
+            (binary.parent.parent / "kip-app.stamp").write_text("old")
+            out = py("kip.install_app('darwin')")
+            assert "quit the running kip-app" in out and "not started again" in out, out
+            shutil.rmtree(home / ".kip", ignore_errors=True)
 
         # The whole install on this OS: the login entry points into ~/.kip, and uninstall takes it out.
         def kip(*args):

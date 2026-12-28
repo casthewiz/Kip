@@ -1530,7 +1530,7 @@ def main():
         code, out = check("--hook", "pr", event=pr_event, cwd=fin)
         assert "c1 🕰️ stale" in out and not re.search(r"  c[23] ", out), out
         frc("run", "c1")
-        assert "c1 " not in check("--hook", "pr", event=pr_event, cwd=fin)[1]
+        assert "  c1 " not in check("--hook", "pr", event=pr_event, cwd=fin)[1]  # indented: a run id can end in c1
         child2 = Path(urc(u2, "init", "--parent", plan_run, "--unit", "2")).name
         assert run_json(plan_run)["claims"][3]["delegated"]["run"] == child2
         urc(u2, "orphan", "--reason", "redo unit 2")
