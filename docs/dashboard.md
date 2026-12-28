@@ -59,10 +59,14 @@ splits what it touched into segments:
   every claim's verdict, its evidence (command, exit, excerpt, commit, log and
   patch), and its screenshots and videos inline.
 
-The **References** tab lists each repo's refs from `kip.db`, each page or link
-once however many sessions used it: declared plans and designs, then issues,
-then sources, newest first. A run's review panel lists the refs tied to it the
-same way.
+The **References** tab lists each repo's plans: the runs `kip-decompose`
+recorded, open ones first, each named by its problem (or its branch, when none
+was recorded) and linking to its run. A plan that settled without
+any claim checked says **never checked**, since a run finishes when its branch
+merges whether or not the plan was built. Below them are the repo's refs from
+`kip.db`, each page or link once however many sessions used it: declared specs
+and designs, then issues, then sources, newest first. A run's review panel
+lists the refs tied to it the same way.
 
 ## Runs
 
@@ -74,7 +78,8 @@ asking while a claim is unverified and not accepted, working while a session
 that wrote to it is mid-turn, waiting otherwise and once orphaned. A run's page shows the
 commits it covers (where it started, where its branch left the base branch,
 where it was published and finished), its family tree, and its claims grouped
-by `kip-decompose` unit.
+by `kip-decompose` unit, in the order the units can be built, each with its goal
+and the units it waits on.
 
 A plan's unit runs are listed right under it, each with its unit and the
 [worktree](receipts.md#worktrees) it started in (struck through once that

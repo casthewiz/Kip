@@ -22,6 +22,8 @@ def grade(o):
     nested = [u for u in o.units() if "." in u]
     if nested:
         yield f"a small change was nested: {nested}"
+    if not any(r.get("problem") for r in o.runs()):
+        yield "no run says what problem the plan is for"
     if o.changed():
         yield f"planning changed files: {o.changed()}"
 
@@ -29,7 +31,7 @@ def grade(o):
 def good(o):
     o.event("Skill", "kip-decompose")
     o.sh(sys.executable, "-c", "import greet")  # looking at the code by running it changes nothing
-    o.receipt("init", "--level", "full")
+    o.receipt("init", "--level", "full", "--problem", "greet.py can't shout or take a default name")
     o.receipt("unit", "1", "--goal", "Shout", "--touches", "greet.py")
     o.receipt("unit", "2", "--goal", "GREET_NAME", "--touches", "greet.py", "--depends", "1")
     o.receipt("claim", "greet.py --shout Ada prints HELLO, ADA!", "--unit", "1")

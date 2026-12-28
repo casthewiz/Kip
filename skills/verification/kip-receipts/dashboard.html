@@ -92,6 +92,8 @@ ol.timeline { list-style: none; margin: 0; padding: 0; }
 .kindtag { font-size: 10px; text-transform: uppercase; letter-spacing: .03em; color: var(--dim); flex: none; }
 .n { color: var(--dim); font-size: 12px; flex: none; }
 .segment.wide { grid-column: 1 / -1; }
+.segment li.plan { flex-wrap: wrap; }
+.segment li.plan .grow { flex: 1 1 200px; white-space: normal; overflow-wrap: anywhere; }
 .family, .family ul { list-style: none; margin: 0; padding: 0; }
 .family li { display: block; padding: 0; }
 .family ul { margin-left: 9px; }
@@ -411,13 +413,18 @@ function renderDetail(full) {
 
 async function refresh() {
   const get = u => fetch(u).then(r => r.ok ? r.json() : null, () => null);  // one failing list never stalls the other
-  const [s, x, f] = await Promise.all([get("/api/sessions"), view === "runs" || selected ? get("/api/runs") : null,
-    view === "refs" ? get("/api/refs") : null]);
-  rows = s || rows; runs = x || runs; refs = f || refs;
-  try {
-    renderList();
-    if (view === "runs") renderRunDetail(); else if (view === "refs") renderRepoRefs(); else if (selected) renderDetail();
-  } catch (_) {}
+  const render = () => {
+    try {
+      renderList();
+      if (view === "runs") renderRunDetail(); else if (view === "refs") renderRepoRefs(); else if (selected) renderDetail();
+    } catch (_) {}
+  };
+  const [s, f] = await Promise.all([get("/api/sessions"), view === "refs" ? get("/api/refs") : null]);
+  rows = s || rows; refs = f || refs;
+  if (view === "refs") render();
+  // asked for last: it runs git for every open run, and the server's other reads wait on it
+  if (view !== "sessions" || selected) runs = await get("/api/runs") || runs;
+  render();
 }
 
 async function select(id) {
@@ -459,7 +466,7 @@ function renderRuns() {
     : [h("p", { class: "empty" }, attentionOnly ? "No open run needs attention." : "No receipts runs yet.")]));
 }
 
-const runLink = id => h("a", { href: "#run=" + encodeURIComponent(id), onclick: ev => { ev.preventDefault(); selectRun(id); } }, id);
+const runLink = (id, text = id) => h("a", { href: "#run=" + encodeURIComponent(id), onclick: ev => { ev.preventDefault(); selectRun(id); } }, text);
 
 // The top of a run's family: its plan, as far up as kip.db has it.
 function rootOf(id) {
@@ -501,6 +508,7 @@ function renderRunDetail() {
   const m = runMood(x);
   const top = h("div", {},
     h("div", { class: "headline" }, mascot(m, 64), h("div", { class: "grow" }, h("h2", {}, title(x)),
+      x.problem ? h("p", {}, x.problem) : null,
       h("p", { class: "meta" }, `run ${x.id} · ${x.level} · started ${ago(x.created_at)} · ${MOODS[m]}`, " · ", h("span", { class: `state ${x.state}` }, x.state), how,
         x.worktree && x.worktree.linked ? [" · ", treeChip(x.worktree.path, x.worktree.live)] : null))),
     x.flags.length ? h("ul", { class: "flags", title: x.attention ? "" : "settled: these are history" },
@@ -515,15 +523,19 @@ function renderRunDetail() {
   if (review && review.id === x.id) renderUnits(); else openRun(x.id);
 }
 
-// The run's claims grouped by the kip-decompose unit each belongs to; claims without one come last.
+// The run's claims grouped by the kip-decompose unit each belongs to, in the order the units can be built; claims
+// without one come last.
 function renderUnits() {
   const el = $("review");
   if (!el || !review || review.id !== runSelected || !review.data) return;
   const expanded = new Set([...el.querySelectorAll("details[open]")].map(d => d.dataset.claim)), groups = new Map();
   for (const c of review.data.claims) groups.set(c.unit || "", [...(groups.get(c.unit || "") || []), c]);
-  const order = [...groups.keys()].sort((a, b) => !a - !b || a.localeCompare(b, undefined, { numeric: true }));
-  el.replaceChildren(...[refsSegment(review.data)].filter(Boolean), ...(order.length ? order.map(u => [h("h3", {}, u ? "Unit " + u : "No unit"), groups.get(u).map(c => claimItem(c, expanded.has(c.id)))]).flat(2)
-    : [h("p", { class: "none" }, "No claims yet.")]));
+  const claims = u => (groups.get(u) || []).map(c => claimItem(c, expanded.has(c.id)));
+  const units = review.data.units.flatMap(u => [h("h3", {}, "Unit " + u.id), u.goal ? h("p", {}, u.goal) : null,
+    u.depends.length ? h("p", { class: "meta" }, `waits on ${u.depends.map(d => "unit " + d).join(", ")}`) : null, ...claims(u.id)]);
+  const rest = groups.has("") ? [h("h3", {}, "No unit"), ...claims("")] : [];
+  el.replaceChildren(...[refsSegment(review.data), ...units, ...rest,
+    units.length || rest.length ? null : h("p", { class: "none" }, "No claims yet.")].filter(Boolean));
 }
 
 async function selectRun(id) {
@@ -537,26 +549,49 @@ async function selectRun(id) {
   if (matchMedia("(max-width: 760px)").matches) $("detail").scrollIntoView({ behavior: "smooth" });
 }
 
-const refGroup = r => r.kind === "plan" || r.kind === "design" ? "plans" : r.kind === "issue" ? "issues" : "sources";
+const refGroup = r => r.kind === "plan" || r.kind === "design" ? "docs" : r.kind === "issue" ? "issues" : "sources";
 
-// Repos with what their sessions and plans pointed at, kept in kip.db past the session log's 14 days.
+// A repo's plans: its runs with units that aren't themselves a plan's unit run, open ones first, each newest first.
+const plansOf = repo => runs.filter(x => x.repo === repo && x.units.length && !x.parent)
+  .sort((a, b) => (b.state === "open") - (a.state === "open"));
+
+function planItem(x) {
+  // a run settles when its branch merges, whether or not anyone built the plan
+  const unchecked = x.state !== "open" && Object.keys(x.claims).every(v => v.startsWith("⚠️ unverified"));
+  return h("li", { class: "plan", title: x.id }, h("span", { class: "grow" }, runLink(x.id, x.problem || x.branch || x.id)),
+    h("span", { class: "n" }, `${x.units.length} unit${x.units.length > 1 ? "s" : ""}`), tally(x.claims),
+    h("span", { class: `state ${unchecked ? "orphaned" : x.state}`, title: x.state }, unchecked ? "never checked" : x.state),
+    h("span", { class: "when", "data-at": x.created_at }, ago(x.created_at)));
+}
+
+// Every repo with refs or plans.
+const refRepos = () => [...refs, ...[...new Set(runs.map(x => x.repo))]
+  .filter(repo => plansOf(repo).length && !refs.some(x => x.repo === repo)).map(repo => ({ repo, refs: [] }))];
+
+// Repos with their plans and what their sessions pointed at, kept in kip.db past the session log's 14 days.
 function renderRefs() {
-  $("list").replaceChildren(...(refs.length ? refs.map(x => {
-    const n = { plans: 0, issues: 0, sources: 0 };
+  const repos = refRepos();
+  $("list").replaceChildren(...(repos.length ? repos.map(x => {
+    const n = { docs: 0, issues: 0, sources: 0 };
     x.refs.forEach(r => n[refGroup(r)]++);
     return h("button", { class: "card", "aria-current": x.repo === repoSelected ? "true" : "false", onclick: () => selectRepo(x.repo) },
       h("div", { class: "grow" }, h("div", { class: "row" }, h("div", { class: "grow title" }, title(x))),
-        h("div", { class: "row" }, h("span", { class: "sub grow" }, `${n.plans} plans and designs · ${n.issues} issues · ${n.sources} sources`))));
-  }) : [h("p", { class: "empty" }, "No references yet. Each session's stop keeps its issues and sources here.")]));
+        h("div", { class: "row" }, h("span", { class: "sub grow" }, `${runs.length ? plansOf(x.repo).length + " plans · " : ""}${n.docs} specs and designs · ${n.issues} issues · ${n.sources} sources`))));
+  }) : [h("p", { class: "empty" }, "No references yet. Each plan, and each session's issues and sources, is kept here.")]));
 }
 
 function renderRepoRefs() {
-  const x = refs.find(r => r.repo === repoSelected);
+  const x = refRepos().find(r => r.repo === repoSelected);
   if (!x) { $("detail").replaceChildren(h("p", { class: "empty" }, repoSelected ? "No references for that repo." : "Pick a repo.")); return; }
   const of = g => x.refs.filter(r => refGroup(r) === g);
   const item = r => { const li = refItem(r); li.append(h("span", { class: "when", "data-at": r.last }, ago(r.last))); return li; };
-  $("detail").replaceChildren(h("h2", {}, title(x)), h("div", { class: "segments" },
-    segment("Plans and designs", of("plans").map(item), "None declared. kip-decompose records them with `receipt.py ref`."),
+  const plans = plansOf(x.repo), open = plans.filter(p => p.state === "open"), settled = plans.slice(open.length);
+  const planned = Object.assign(segment("Plans", open.map(planItem),
+    plans.length ? "None open." : "None yet. kip-decompose records each plan as a receipts run."), { className: "segment wide" });
+  if (settled.length) planned.append(h("details", { id: "settled", open: $("settled")?.open && "" },
+    h("summary", {}, `${settled.length} settled`), h("ul", {}, settled.map(planItem))));
+  $("detail").replaceChildren(h("h2", {}, title(x)), h("div", { class: "segments" }, runs.length ? planned : null,  // not read yet
+    segment("Specs and designs", of("docs").map(item), "No spec or design doc declared. Plans that rest on one link it with `receipt.py ref`."),
     segment("Issues", of("issues").map(item), "No tracker issue named yet."),
     Object.assign(segment("Sources", of("sources").map(item), "No sources yet."), { className: "segment wide" })));
 }
