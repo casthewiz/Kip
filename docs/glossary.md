@@ -48,7 +48,7 @@ The loop every non-trivial task follows; a session's **stage** is where it is in
 - **seam review**: a `kip-objection` pass over what's between a unit's parts once they're merged, recorded as a review claim on that unit; a PR needs one per unit with units under it. [kip-objection](../skills/verification/kip-objection/SKILL.md#1-gather)
 - **planner**: a subagent decompose gives one oversized unit to, which cuts it into units under it in the same run and builds nothing. [kip-decompose](../skills/analysis/kip-decompose/SKILL.md#splitting-whats-too-big)
 - **advice**: what `receipt.py next` says a unit needs: `describe`, `split`, `build`, `wait`, `join` or `done`; each split-or-build call is kept on the unit. [kip-receipts](../skills/verification/kip-receipts/SKILL.md#recording)
-- **plan run**: the receipts run decompose records, its claims tagged `--unit N`. [kip-decompose](../skills/analysis/kip-decompose/SKILL.md#recording-the-plan)
+- **plan run**: the receipts run decompose records, its claims tagged `--unit N` and its `--problem` its title in the dashboard's References. [kip-decompose](../skills/analysis/kip-decompose/SKILL.md#recording-the-plan)
 - **unit run**: a run started with `init --parent <plan run> --unit N`, usually in the unit's worktree, which takes over that unit's open claims. [kip-receipts](../skills/verification/kip-receipts/SKILL.md#recording)
 - **delegated claim**: a plan claim handed to a unit run; its verdict is the unit run's, and it returns to the plan if that run is orphaned. [dashboard](dashboard.md#runs)
 - **discovery**: sizing up a PR before review as a 0-100 complexity **score** and **tier** (XS to XL), built from separate **signals** (size, diffusion, structural novelty, intent) that are reported beside it. [kip-discovery](../skills/analysis/kip-discovery/SKILL.md)
@@ -175,7 +175,7 @@ Layered: `defaults.json`, then `~/.kip/config.json`, then its `repos.<name>` blo
 
 `receipt.py` (receipts; `~/.kip/skills/kip-receipts/receipt.py`):
 
-- `receipt.py init`: start a run (`--level`, `--sink`, `--issue`, `--target`, `--parent`, `--unit`).
+- `receipt.py init`: start a run (`--level`, `--problem`, `--sink`, `--issue`, `--target`, `--parent`, `--unit`).
 - `receipt.py claim`: add a claim (`--provider`, `--level`, `--unit`, `--stage`).
 - `receipt.py unit`: record a unit (`--goal`, `--touches`, `--depends`, `--question`, `--build`).
 - `receipt.py next`: what each unit needs now, and why.

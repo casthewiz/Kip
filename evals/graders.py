@@ -31,14 +31,17 @@ class Outcome:
         with closing(sqlite3.connect(db)) as c:  # an open handle keeps Windows from deleting the sandbox
             return [json.loads(d) for (d,) in c.execute("select data from claims order by run, seq")]
 
-    def units(self):
-        """{id: unit} as receipt.py stores them (goal, touches, ...), over every run in the sandbox's kip.db."""
+    def runs(self):
+        """Every run in the sandbox's kip.db, oldest first, without its claims."""
         db = self.box / "receipts" / "kip.db"
         if not db.exists():
-            return {}
+            return []
         with closing(sqlite3.connect(db)) as c:
-            return {u: x for (d,) in c.execute("select data from runs order by rowid")
-                    for u, x in json.loads(d).get("units", {}).items()}
+            return [json.loads(d) for (d,) in c.execute("select data from runs order by rowid")]
+
+    def units(self):
+        """{id: unit} as receipt.py stores them (goal, touches, ...), over every run."""
+        return {u: x for r in self.runs() for u, x in r.get("units", {}).items()}
 
     def events(self):
         """This session's lines in the sandbox's event log, in order."""

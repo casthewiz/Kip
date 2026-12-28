@@ -111,14 +111,16 @@ verification picks up the same claims instead of retyping them:
 
 ```bash
 R=~/.kip/skills/kip-receipts/receipt.py
-python3 $R init --level full                     # the plan's effort; local only, no destination yet
+python3 $R init --level full --problem "Invoices can't be saved without a due date"   # local only, no destination yet
 python3 $R unit 1 --goal "Accept null due dates" --touches invoices/handler.ts migrations/
 python3 $R unit 3 --goal "Render empty dates in PDFs" --touches pdf/invoice.ts --depends 1
 python3 $R claim "POST /invoices accepts null due" --unit 1 --provider api
 python3 $R claim "Blank date renders 'No due date'" --unit 2 --provider frontend
 ```
 
-One `unit` per row, at every level: `--touches` takes the files and folders it
+`--level` is the plan's effort, and `--problem` one line on what the problem
+is, not what was asked: it's the plan's title on the dashboard. One `unit` per
+row, at every level: `--touches` takes the files and folders it
 changes, from the repo's root (a folder not made yet ends in `/`), and
 `--question` what's still open about it. One `claim` per claim in the table,
 at the ultra floor (`--level ultra`)

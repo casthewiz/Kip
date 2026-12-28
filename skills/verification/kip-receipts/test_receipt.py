@@ -345,10 +345,10 @@ def units():
         rc("claim", "deeper", "--unit", "2.5", cwd=tree)
         assert verdicts("--run", run)["c1"] == verdicts("--run", child)["c1"] == "⏳ waiting on units: 2.5"
         (repo / "app.py").write_text("2\n")
+        time.sleep(1.1)  # evidence is timed to the second: 2.1 was checked after 2's claim, on newer code
         passes("c2", "c3")
         out = rc("check", "--hook", "pr", input=pr, ok=False)
         assert f"{child} c2 ⚠️ unverified: deeper" in out and out.count("\n  ") == 1, out
-        time.sleep(1.1)  # evidence is timed to the second: 2.1 was checked after 2's claim, on newer code
         passes("c2", cwd=tree)
         assert "c1 🕰️ stale" in rc("check", "--hook", "pr", input=pr, ok=False)
         passes("c1", cwd=tree)
@@ -386,6 +386,28 @@ def units():
         assert "1" not in json.loads(rc("json"))["units"]
         two = json.loads(rc("json"))["units"]["2"]
         assert (two["goal"], two["touches"], two["depends"], two["questions"]) == ("g", ["x.py"], ["1"], ["which db?"]), two
+
+        # What the dashboard shows of a plan: its problem on one line, and its units in the order they can be built,
+        # by number where that's free, each unit's own units right below it.
+        def shown(*waits, problem=()):
+            """The run page's data for a plan of these (unit, *its dependencies)."""
+            run = Path(rc("init", *problem)).name
+            for u in waits:
+                rc("unit", u[0])
+            for u, *on in waits:
+                if on:
+                    rc("unit", u, "--goal", f"{u}'s goal", "--depends", *on)
+            return json.loads(sh(sys.executable, "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import receipt; "
+                                 "print(json.dumps(receipt.run_detail(receipt.stored(sys.argv[2]))))", str(SCRIPT.parent), run))
+        got = shown(("1", "3"), ("2",), ("3",), ("10",), ("6b",), ("7",), problem=("--problem", " Dates\n can't be  empty "))
+        assert got["problem"] == "Dates can't be empty" and shown(("1",))["problem"] is None, got
+        assert [u["id"] for u in got["units"]] == ["2", "3", "1", "6b", "7", "10"], got["units"]
+        assert got["units"][2] == {"id": "1", "goal": "1's goal", "depends": ["3"]}, got["units"]
+        # 1.2 before 1.1, and all of 1 after 2.1's parent; then two units that each wait on a part of the other
+        assert [u["id"] for u in shown(("1",), ("1.1", "1.2"), ("1.2", "2.1"), ("2",), ("2.1",))["units"]] == \
+            ["2", "2.1", "1", "1.2", "1.1"]
+        assert [u["id"] for u in shown(("1",), ("1.1", "2.1"), ("1.2",), ("2",), ("2.1",), ("2.2", "1.2"))["units"]] == \
+            ["1", "1.1", "1.2", "2", "2.1", "2.2"]
 
         # `next`: each workflow.split rule on its own, then what isn't a split.
         plan(*"1234567", *"2222")

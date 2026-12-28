@@ -60,7 +60,7 @@ starts in. `case.py` defines:
   (`o.write`, `o.event`, `o.receipt`). `test_evals.py` holds every grader to passing the first and failing
   the second, so a grader that can't fail doesn't land.
 
-`o` is a [`graders.Outcome`](../evals/graders.py): `o.claims()` (each with `unit` and `stage`), `o.units()`, `o.skills()`
+`o` is a [`graders.Outcome`](../evals/graders.py): `o.claims()` (each with `unit` and `stage`), `o.units()`, `o.runs()`, `o.skills()`
 (as the gate counts them), `o.tools()` (in order, each input cut to 200 characters as the session log keeps
 it), `o.commands()` (each shell command whole, from the transcript), `o.diff()`, `o.changed()`, `o.sh(...)` in
 the fixture, `o.result`, the agent's last reply, and `o.said()`, every reply (a stop the gate holds makes

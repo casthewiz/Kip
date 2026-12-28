@@ -2,8 +2,10 @@
 """Deterministic receipts: record claims and evidence, publish them to sinks.
 
   receipt.py sinks                                          list destinations and whether each is ready
-  receipt.py init [--sink NAME --issue KEY] [--target URL] [--level lite|full|ultra] [--parent RUN --unit N]
+  receipt.py init [--sink NAME --issue KEY] [--target URL] [--level lite|full|ultra] [--problem TEXT]
+                  [--parent RUN --unit N]
                                                             start a run (local only by default), print its dir;
+                                                            --problem says in a line what a plan is for;
                                                             --parent takes over a plan run's claims for unit N
   receipt.py claim "TEXT" [--provider NAME] [--level L] [--unit N] [--stage NAME]
                                                             add a claim, print its id
@@ -555,7 +557,8 @@ def cmd_init(a):
            "fork": base and git("merge-base", "HEAD", base),  # where the branch left the base branch: landed() is past it
            "checkout": str(main_checkout() or "") or None,  # where the dashboard can ask git about its branch
            "worktree": here()[1],  # the checkout it started in, main or linked
-           "session": writer(), "level": a.level or "full", "issue": a.issue, "target": a.target, "sinks": sinks,
+           "session": writer(), "level": a.level or "full", "problem": " ".join((a.problem or "").split()) or None,
+           "issue": a.issue, "target": a.target, "sinks": sinks,
            "published": {}, "stages": workflow.get("stages", []), "claims": checks}
     def write():
         (d / "files").mkdir(parents=True)
@@ -608,7 +611,8 @@ def new_claim(cid, text, **fields):
 def unit_ids(rec):
     """The plan's units, recorded or only named by a claim, each before the units under it: 2, 2.1, 10."""
     ids = {*rec.get("units", {}), *(str(c["unit"]) for c in rec["claims"] if c.get("unit"))}
-    return sorted(ids, key=lambda u: [(0, int(s), "") if s.isdecimal() else (1, 0, s) for s in u.split(".")])
+    return sorted(ids, key=lambda u: [[(0, int(p), "") if p.isdecimal() else (1, 0, p) for p in re.findall(r"\d+|\D+", s)]
+                                      for s in u.split(".")])
 
 
 def under(rec, unit):
@@ -648,6 +652,22 @@ def needs(rec, unit):
         seen |= more
         todo += more
     return seen
+
+
+def build_order(rec):
+    """The plan's units in the order they can be built: each after those it waits on, by number where that leaves a
+    choice, and the units under it right below it."""
+    ids = unit_ids(rec)
+
+    def level(units):
+        out = []
+        while units:
+            ready = (u for u in units if not needs(rec, u) & {x for t in units if t != u for x in (t, *under(rec, t))})
+            u = next(ready, units[0])  # none is when two units each wait on a part of the other
+            units = [t for t in units if t != u]
+            out += [u, *level([t for t in ids if t.rpartition(".")[0] == u])]
+        return out
+    return level([u for u in ids if u.rpartition(".")[0] not in ids])
 
 
 def cmd_unit(a):
@@ -2317,8 +2337,8 @@ def run_summary(rec):
         counts[v] = counts.get(v, 0) + 1
         asking += bool(c["unverified"]) and not c.get("accepted")
     failing = any(v[v.find(" ") + 1:].startswith(("refuted", "check can't fail")) for v in counts)
-    return {"id": rec["id"], "branch": rec.get("branch"), "level": rec["level"], "issue": rec.get("issue"),
-            "target": rec.get("target"), "finished": bool(rec.get("finished")), "claims": counts, "asking": asking,
+    return {"id": rec["id"], "branch": rec.get("branch"), "problem": rec.get("problem"), "level": rec["level"],
+            "issue": rec.get("issue"), "target": rec.get("target"), "finished": bool(rec.get("finished")), "claims": counts, "asking": asking,
             # Kip as its claims stand: finished, a claim failing, or one unverified and not accepted; None otherwise.
             "mood": "success" if rec.get("finished") else "failure" if failing else "asking" if asking else None,
             "sinks": [{"name": s, "url": rec.get("published", {}).get(s, {}).get("url")} for s in rec["sinks"]]}
@@ -2331,7 +2351,10 @@ def run_detail(rec):
 
     refs = db().execute(f"SELECT kind, name, max(via), sum(count), max(last) FROM refs WHERE run = ? GROUP BY kind, name "
                         f"ORDER BY {REF_ORDER}", (rec["id"],))
-    return {**run_summary(rec), "commit": rec.get("commit"), "refs": [
+    units = rec.get("units", {})
+    return {**run_summary(rec), "commit": rec.get("commit"), "units": [
+        {"id": u, "goal": units.get(u, {}).get("goal"), "depends": units.get(u, {}).get("depends", [])}
+        for u in build_order(rec)], "refs": [
         {"kind": k, "name": n, "via": v, "count": c, "last": t} for k, n, v, c, t in refs], "claims": [
         {"id": c["id"], "text": c["text"], "unit": c.get("unit"), "stage": c.get("stage"),
          "delegated": delegate(c) and c["delegated"], "delegated_from": c.get("delegated_from"),
@@ -2416,7 +2439,7 @@ def triage(seen):
                     "via": settled and settled.get("via"), "reason": (rec.get("orphaned") or {}).get("reason"),
                     "commits": {"start": rec.get("commit"), "fork": rec.get("fork"), "published": rec.get("head"),
                                 "finished": (rec.get("finished") or {}).get("head")},
-                    "units": sorted({str(c["unit"]) for c in rec["claims"] if c.get("unit")}),
+                    "units": unit_ids(rec),
                     "writers": writers, "unknown_writes": unknown, "branch_only": branch_only, "flags": flags,
                     "attention": state == "open" and bool(flags)})  # a settled run's flags are history
     for x in out:
@@ -2841,6 +2864,7 @@ def main():
     s.add_argument("--issue")
     s.add_argument("--target", help="URL under test when it isn't this checkout (staging, prod, a preview deploy)")
     s.add_argument("--level", choices=["lite", "full", "ultra"], help="default full, or the parent's")
+    s.add_argument("--problem", help="one line on what a plan has to change, which titles it on the dashboard")
     s.add_argument("--parent", help="the plan run (id or folder) whose unit this run works on, often in a worktree")
     s.add_argument("--unit", help="with --parent: the unit whose open claims this run takes over")
     s.set_defaults(fn=cmd_init)
