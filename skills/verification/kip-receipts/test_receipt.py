@@ -2285,7 +2285,7 @@ def main():
         odd = Path(tmp, "fresh dir #1" + ("?" if os.name != "nt" else ""))  # Windows refuses a ? in a name
         fresh = {"KIP_RECEIPTS_DIR": str(odd)}  # a path a hand-built file: URI would break on
         assert rc("db", extra_env=fresh) == f"{odd / 'kip.db'} · not created yet"
-        assert rc("db", "--migrate", extra_env=fresh).endswith("kip.db · schema v4 of 4 · 0 runs")
+        assert rc("db", "--migrate", extra_env=fresh).endswith("kip.db · schema v5 of 5 · 0 runs")
         upgrade = f"""import sys
 sys.path.insert(0, {str(SCRIPT.parent)!r})
 import receipt
@@ -2294,7 +2294,7 @@ receipt._db = None
 receipt.SCHEMA.append("ALTER TABLE runs ADD COLUMN note TEXT")
 con = receipt.db()
 print(con.execute("PRAGMA user_version").fetchone()[0], con.execute("SELECT id, note FROM runs").fetchall())"""
-        assert sh(sys.executable, "-c", upgrade, extra_env=fresh) == "5 [('r1', None)]"
+        assert sh(sys.executable, "-c", upgrade, extra_env=fresh) == "6 [('r1', None)]"
         # Upgrading a v1 kip.db leaves `sessions` as an older Kip (another checkout's hooks) writes it: that still
         # works, and its rows read as starts in an unknown worktree.
         v1 = f"""import sys
@@ -2404,6 +2404,12 @@ print(receipt.session_states({{"session_id": "s1"}}))"""
                                             "mcp_server_name": "linear"}, extra_env=seg) == \
             (0, '{"permission": "allow"}')
         check("--hook", "prompt", event={**sid, "prompt": "fix it, see https://linear.test/ENG-42."}, extra_env=seg)
+        # The host's own prompts and a bare greeting aren't what a session was asked.
+        for said in ("<system-reminder>\nYou are in a worktree.\n</system-reminder>\n\nhi", "<task-notification>\n<task-id>b1</task-id>",
+                     "make the exporter faster\nit times out", "now commit and push it"):
+            check("--hook", "prompt", event={"session_id": "asked1", "cwd": str(repo), "prompt": said}, extra_env=seg)
+            check("--hook", "stop", event={"session_id": "asked1", "cwd": str(repo)}, extra_env=seg)  # kept at each stop
+        check("--hook", "stop", event={"session_id": "asked1", "cwd": str(repo), "last_assistant_message": "It's 4x faster."}, extra_env=seg)
         # A stop keeps what the session referenced in kip.db: again changes nothing, and it outlives the event log.
         def refs():
             with contextlib.closing(sqlite3.connect(Path(seg["KIP_RECEIPTS_DIR"], "kip.db"))) as con:
@@ -2473,6 +2479,35 @@ print(receipt.session_states({{"session_id": "s1"}}))"""
             plan = next(x for x in mine if x["kind"] == "plan")
             assert (plan["name"], plan["runs"], plan["sessions"]) == ("https://www.notion.so/plan1", [second.name], 1), plan
             assert ("web", "https://www.notion.so/40ee6112fa5081e09726e9f6c7e1bf63") in [(x["kind"], x["name"]) for x in mine]
+            # One session's refs are its own, with what it did since its last stop.
+            of = lambda sid: {(x["kind"], x["name"]): x["count"] for x in json.loads(get(port, f"/api/refs/{sid}"))}
+            assert of("seg1")[("issue", "ENG-42")] == 2 and of("asked1") == {} == of("nobody"), of("asked1")
+            check("--hook", "tool", event={"session_id": "asked1", "tool_name": "WebFetch", "tool_input": {"url": "https://docs.test/live"}},
+                  extra_env=seg)
+            for _ in range(50):
+                if of("asked1"):
+                    break
+                time.sleep(0.1)
+            assert of("asked1") == {("web", "https://docs.test/live"): 1}, of("asked1")
+            asked = lambda: next(r for r in json.loads(get(port, "/api/sessions")) if r["session"] == "asked1")
+            assert (asked()["asked"], asked()["said"], asked()["name"]) == \
+                ("make the exporter faster\nit times out", "It's 4x faster.", None), asked()
+
+            # A rename: only the dashboard's own page may ask, and a blank one gives Kip's title back.
+            def rename(sid, name, origin):
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/sessions/{sid}/name", data=name.encode(),
+                                             headers={"Origin": origin} if origin else {})
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as r:
+                        return r.status
+                except urllib.error.HTTPError as err:
+                    return err.code
+            own = f"http://127.0.0.1:{port}"
+            assert [rename("asked1", "stolen", o) for o in ("https://evil.test", None, "null")] == [403] * 3
+            assert rename("asked1", "x" * 5000, own) == 400 and asked()["name"] is None
+            assert rename("asked1", "  Exporter\nspeed ", own) == 200 and asked()["name"] == "Exporter speed"
+            assert rename("asked1", " ", own) == 200 and asked()["name"] is None
+            assert rename("asked1", "Exporter speed", own) == 200 and json.loads(get(port, "/api/earlier")) == []
             assert [(x["kind"], x["name"]) for x in json.loads(get(port, f"/api/runs/{first.name}"))["refs"]] == \
                 [("design", "https://www.figma.com/design/k1"), ("web", "https://docs.test/early")]
             detail = json.loads(get(port, f"/api/runs/{first.name}"))
@@ -2505,6 +2540,36 @@ print(receipt.session_states({{"session_id": "s1"}}))"""
             with open(first / "files" / "c1f1-shot.png", "ab") as f:
                 f.write(b"tampered")
             assert fetch(image)[0] == 404, "served a file that changed after it was recorded"
+        finally:
+            server.terminate()
+            server.wait()
+        # Once the event log is swept, a session is still listed with what it was asked, how it ended and its name; one
+        # from before summaries were kept, by its runs and refs. A later stop keeps the first ask.
+        shutil.rmtree(events)
+        check("--hook", "prompt", event={"session_id": "asked1", "cwd": str(repo), "prompt": "one more thing to do"}, extra_env=seg)
+        check("--hook", "stop", event={"session_id": "asked1", "cwd": str(repo), "last_assistant_message": "Done."}, extra_env=seg)
+        live = sh(sys.executable, "-c", f"""import sys
+sys.path.insert(0, {str(SCRIPT.parent)!r})
+import receipt
+rows = {{}}
+for e in receipt.session_events("asked1"):
+    receipt.fold(rows, e)
+print(rows["asked1"]["asked"], "|", receipt.finish(rows)[0]["asked"].splitlines()[0])""", extra_env=seg)
+        assert live == "one more thing to do | make the exporter faster", live  # its early days swept, still running
+        shutil.rmtree(events)
+        with contextlib.closing(sqlite3.connect(Path(seg["KIP_RECEIPTS_DIR"], "kip.db"))) as con:
+            con.execute("DELETE FROM session_summaries WHERE id = 'seg1'")
+            con.commit()
+        port = free_port()
+        server = subprocess.Popen([sys.executable, str(SCRIPT), "serve", "--port", str(port)], env={**env, **seg},
+                                  stdout=subprocess.PIPE, encoding="utf-8")
+        server.stdout.readline()
+        try:
+            assert json.loads(get(port, "/api/sessions")) == []
+            old = {r["session"]: r for r in json.loads(get(port, "/api/earlier"))}
+            assert (old["asked1"]["asked"], old["asked1"]["said"], old["asked1"]["name"]) == \
+                ("make the exporter faster\nit times out", "Done.", "Exporter speed"), old
+            assert old["seg1"]["repo"] == repo.name and "asked" not in old["seg1"], old["seg1"]
         finally:
             server.terminate()
             server.wait()

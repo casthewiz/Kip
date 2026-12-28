@@ -225,6 +225,8 @@ SCHEMA = [  # one entry per version: append a new one, never edit a shipped one
                                      PRIMARY KEY (repo, pr, kind));
     CREATE TABLE discovery_models (repo TEXT NOT NULL, fitted_at TEXT NOT NULL, data TEXT NOT NULL,
                                    PRIMARY KEY (repo, fitted_at))""",
+    # What the dashboard says of a session once its event log is swept: data is its SUMMARY fields, name the user's own.
+    "CREATE TABLE session_summaries (id TEXT PRIMARY KEY, name TEXT, data TEXT NOT NULL DEFAULT '{}')",
 ]
 _db, _imported = None, (0, 0)
 
@@ -1771,16 +1773,38 @@ def fresh_agent(hook):
     return None if hook.get("agent_type") == "fork" else hook.get("agent_id")
 
 
-def keep_refs(sid):
-    """Store the issues and sources a session's events show in kip.db, so they outlive the event log. The whole
-    session is folded again and each row keeps its highest count, so repeating this changes nothing and a swept
-    day's refs stay."""
+SUMMARY = ("host", "repo", "github", "branch", "worktrees", "asked", "said", "reached", "pr", "first", "last")
+
+
+def first_ask(kept, new):
+    """What a session was asked: what was kept first, unless that says nothing ("hi") and there's something since."""
+    return kept if len((kept or "").split()) > 2 else new or kept
+
+
+def keep_summary(r):
+    """Store a folded row's summary in kip.db. What it says of a session's early days stays: they can be swept from
+    the event log while the session is still running."""
+    with tx() as con:
+        kept = con.execute("SELECT data FROM session_summaries WHERE id = ?", (r["session"],)).fetchone()
+        old = json.loads(kept[0]) if kept else {}
+        new = {**old, **{k: r[k] for k in SUMMARY if r[k]}, "first": old.get("first") or r["first"],
+               "asked": first_ask(old.get("asked"), r["asked"]), "worktrees": {**old.get("worktrees", {}), **r["worktrees"]},
+               "reached": sorted({*old.get("reached", []), *r["reached"]}, key=STAGES.index)}
+        con.execute("INSERT INTO session_summaries (id, data) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data",
+                    (r["session"], json.dumps(new, ensure_ascii=False)))
+
+
+def keep_session(sid):
+    """Store a session's summary, and the issues and sources its events show, in kip.db, so they outlive the event
+    log. The whole session is folded again and each ref keeps its highest count, so repeating this changes nothing
+    and a swept day's refs stay."""
     rows = {}
     for e in session_events(sid):
         fold(rows, e)
     r = rows.get(sid)
     if not (r and r["repo"]):
         return
+    keep_summary(r)
     found = [(i["run"], "issue", i["key"], i["via"], i["count"], i["first"], i["last"]) for i in r["issues"].values()] + \
         [(s["run"], s["kind"], s["name"], None, s["count"], s["first"], s["last"]) for s in r["sources"].values()]
     with tx() as con:
@@ -2096,6 +2120,7 @@ EDITS = {"Edit", "MultiEdit", "Write", "NotebookEdit", "afterFileEdit", "apply_p
 PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+?)\s*$", re.M)  # Codex's apply_patch
 HOST = None  # check --host: the host the event log names
 SAID = 20000  # a prompt or reply is kept whole up to here, for the dashboard to read back
+BRIEF = 2000  # and a session's first prompt and last reply up to here, in its summary
 # Reading one, even mid-command, is using that skill (Grok Build has no skill hook)
 SKILL_FILE = re.compile(r"/skills/(?:[^\s;|&'\"`]*/)?([\w.-]+)/SKILL\.md(?![\w.-])")
 SHELL_WRITE = re.compile(r"(?:>|\btee(?:\s+-\S+)*)\s*\S*SKILL\.md|\bsed\s+(?:-\S+\s+)*-i")  # in one shell command
@@ -2274,6 +2299,12 @@ def sources(tool, what):
     return [("web", url) for url in URL.findall(what)]
 
 
+def spoken(text):
+    """What the user typed in a prompt: '' for one the host sent itself (a subagent's report, a command's output)."""
+    text = re.sub(r"<system-reminder>.*?(</system-reminder>|\Z)", "", text, flags=re.S).strip()
+    return "" if re.match(r"<(?!pasted_content)[a-z][\w-]*[ >]", text) else text
+
+
 def fold(rows, e):
     """Add one event to its session's row; the session's id, or None for a line that isn't an event."""
     if not (isinstance(e, dict) and e.get("session") and e.get("at")):
@@ -2282,7 +2313,8 @@ def fold(rows, e):
     r = rows.setdefault(sid, {"session": sid, "host": None, "repo": None, "github": None, "branch": None, "run": None,
                               "worktree": None, "linked": False, "worktrees": {},
                               "runs": [], "skills": [], "blocked": 0, "pr": False, "stage": None, "reached": [],
-                              "tool": None, "sources": {}, "issues": {}, "started_only": True})
+                              "tool": None, "sources": {}, "issues": {}, "started_only": True,
+                              "asked": None, "said": None, "first": e["at"]})
     late = e.get("hook") == "response" and r.get("hook") == "stop"  # Grok Build's reply can land just after its stop
     r.update({k: e[k] for k in ("host", "repo", "github", "branch", "run") if e.get(k)}, last=e["at"],
              hook="stop" if late else e.get("hook"), started_only=r["started_only"] and e.get("hook") == "start")
@@ -2291,6 +2323,10 @@ def fold(rows, e):
         r["worktrees"].setdefault(e["worktree"], r["linked"])  # and every one it fired in, first seen first
     if e.get("run") and e["run"] not in r["runs"]:
         r["runs"].append(e["run"])
+    if e.get("hook") == "prompt":
+        r["asked"] = first_ask(r["asked"], spoken(str(e.get("text") or ""))[:BRIEF])
+    if e.get("hook") == "response":
+        r["said"] = str(e.get("text") or "")[:BRIEF]
     found = [("link", url) for url in URL.findall(str(e.get("text") or ""))] if e.get("hook") == "prompt" else []
     if e.get("hook") == "tool":
         tool, what = str(e.get("tool")), str(e.get("input") or "")
@@ -2383,6 +2419,53 @@ def refs_by_repo():
     return [{"repo": repo, "refs": refs} for repo, refs in out.items()]
 
 
+def session_refs(sid, live=None):
+    """One session's refs: kip.db's, those declared on runs it started or wrote claims to from a shell that didn't say
+    whose it was, and what its live row shows since its last stop."""
+    out = {(k, n): {"kind": k, "name": n, "via": v, "count": c, "last": t} for k, n, v, c, t in db().execute(
+        "SELECT kind, name, max(via), max(count), max(last) FROM refs WHERE session = ?1 OR (session = '' AND run IN ("
+        "SELECT id FROM runs WHERE json_extract(data, '$.session') = ?1 UNION "
+        f"SELECT run FROM claims WHERE json_extract(data, '$.session') = ?1)) GROUP BY kind, name ORDER BY {REF_ORDER}", (sid,))}
+    for x in [{**i, "kind": "issue", "name": i["key"]} for i in (live or {}).get("issues", {}).values()] + \
+            list((live or {}).get("sources", {}).values()):
+        key = (x["kind"], x["name"])
+        if key not in out or out[key]["count"] < x["count"]:
+            out[key] = {"kind": x["kind"], "name": x["name"], "via": x.get("via"), "count": x["count"], "last": x["last"]}
+    return list(out.values())
+
+
+def earlier_sessions(live):
+    """Every session kip.db knows that isn't in live (the event log's), newest first: from its summary, else, for one
+    from before summaries were kept, what its runs and refs say."""
+    out = {}
+    for sid, name, data in db().execute("SELECT id, name, data FROM session_summaries").fetchall():
+        d = json.loads(data)
+        if d.get("last"):
+            out[sid] = {**d, "name": name}
+    known, names = set(out), {sid: name for sid, (name, _) in kept_titles().items()}
+    for sid, repo, first, last in db().execute(
+            "SELECT session, repo, min(first), max(last) FROM refs WHERE session != '' GROUP BY session").fetchall():
+        if sid not in known:
+            out[sid] = {"repo": repo, "first": first, "last": last, "name": names.get(sid)}
+    for (rid,) in db().execute("SELECT id FROM runs ORDER BY created_at, rowid").fetchall():
+        rec = load(rid)
+        for sid in {s for s in writes(rec) if s} - known:
+            r = out.setdefault(sid, {"repo": rec["repo"], "first": rec["created_at"], "last": rec["created_at"],
+                                     "name": names.get(sid)})
+            r.update(branch=rec.get("branch"), last=max(r["last"], rec["created_at"]))
+    return sorted(({"session": sid, **r, "worktrees": worktree_list(r)} for sid, r in out.items() if sid not in live),
+                  key=lambda r: r["last"], reverse=True)
+
+
+def kept_titles():
+    """Each kept session's (name, first ask), which a row folded from a partly swept event log may lack."""
+    return {sid: kept for sid, *kept in db().execute("SELECT id, name, json_extract(data, '$.asked') FROM session_summaries")}
+
+
+def worktree_list(r):
+    return [{"path": p, "linked": ln, "live": Path(p).is_dir()} for p, ln in (r.get("worktrees") or {}).items()]
+
+
 def writes(rec):
     """The session behind each write to a run (None where none was recorded): its start, each claim and piece
     of evidence, each unverified or accept mark, and a manual orphaning."""
@@ -2458,7 +2541,7 @@ def finish(rows):
     """The rows as the dashboard shows them, newest first, leaving out sessions that only started: whether each
     is active, its runs, the issues they and its tracker calls name, its run's open reasons by kind and the
     stages it has claims for."""
-    now, out = datetime.datetime.now(datetime.timezone.utc), []
+    now, out, titles = datetime.datetime.now(datetime.timezone.utc), [], kept_titles()
     for r in rows.values():
         if r.pop("started_only"):  # Grok Build starts a session for each empty composer; the prompt gets another
             continue
@@ -2476,10 +2559,11 @@ def finish(rows):
             for s in x["sinks"]:
                 if x.get("issue") and TRACKER.search(s):
                     issues.setdefault(x["issue"], {"key": x["issue"], "via": s})
-        out.append({**r, "active": now - datetime.datetime.fromisoformat(r["last"]) < ACTIVE, "open": open_,
+        name, asked = titles.get(r["session"], (None, None))
+        out.append({**r, "name": name, "asked": first_ask(asked, r["asked"]), "active": now - datetime.datetime.fromisoformat(r["last"]) < ACTIVE, "open": open_,
                     "reached": sorted(set(r["reached"]) | claimed, key=STAGES.index),
                     "runs": [run_summary(x) for x in recs], "issues": list(issues.values()),
-                    "worktrees": [{"path": p, "linked": ln, "live": Path(p).is_dir()} for p, ln in r["worktrees"].items()],
+                    "worktrees": worktree_list(r),
                     "sources": sorted(r["sources"].values(), key=lambda s: s["last"], reverse=True)})
         out[-1]["mood"] = mood(out[-1])
     return sorted(out, key=lambda r: r["last"], reverse=True)
@@ -2637,6 +2721,7 @@ def cmd_serve(a):
             live["busy"] = time.time()  # a server answering requests isn't idle
             path = self.path.split("?")[0]
             one = re.fullmatch(r"/api/sessions/([\w.-]+)", path)
+            of = re.fullmatch(r"/api/refs/([\w.-]+)", path)
             run = re.fullmatch(r"/api/runs/([\w-]+)", path)
             file = re.fullmatch(r"/runs/([\w-]+)/(files/[\w.-]+)", path)
             mascot = re.fullmatch(r"/(kip-(?:waiting|working|asking|success|failure)\.svg)", path)
@@ -2663,6 +2748,18 @@ def cmd_serve(a):
                 with reading:
                     body = json.dumps(finish(snapshot), ensure_ascii=False)
                 self.send(body)
+            elif path == "/api/earlier":
+                with lock:
+                    known = set(rows)
+                with reading:
+                    body = json.dumps(earlier_sessions(known), ensure_ascii=False)
+                self.send(body)
+            elif of:
+                with lock:
+                    row = copy.deepcopy(rows.get(of[1]))
+                with reading:
+                    body = json.dumps(session_refs(of[1], row), ensure_ascii=False)
+                self.send(body)
             elif path == "/api/status":  # polled by the tray apps: only active sessions are worked out
                 since = datetime.datetime.now(datetime.timezone.utc) - ACTIVE
                 with lock:
@@ -2686,6 +2783,21 @@ def cmd_serve(a):
                 self.stream()
             else:
                 self.send('{"error": "not found"}', code=404)
+
+        def do_POST(self):
+            """Rename a session: the dashboard's one write. Only its own page may ask, never another site's."""
+            host = self.headers.get("Host") or ""
+            one = re.fullmatch(r"/api/sessions/([\w.-]+)/name", self.path)
+            size = self.headers.get("Content-Length") or ""
+            if host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost") or self.headers.get("Origin") != f"http://{host}":
+                return self.send('{"error": "wrong origin"}', code=403)
+            if not (one and size.isdigit() and int(size) <= 4096):
+                return self.send('{"error": "bad request"}', code=400)
+            name = " ".join(self.rfile.read(int(size)).decode("utf-8", "replace").split())[:120] or None  # blank: Kip's own title again
+            with reading, tx() as con:
+                con.execute("INSERT INTO session_summaries (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name",
+                            (one[1], name))
+            self.send(json.dumps({"name": name}, ensure_ascii=False))
 
         def send_file(self, rid, rel):
             """A file the run recorded, unchanged since; a byte range of it for video seeking."""
@@ -2757,6 +2869,9 @@ def cmd_serve(a):
         sys.exit(f"kip dashboard: can't listen on 127.0.0.1:{a.port} ({err.strerror}); is it already running?")
     sweep()
     poll()
+    for r in rows.values():  # sessions that stopped before summaries were kept
+        if r["repo"] and not r["started_only"]:
+            keep_summary(r)
     approvals(skip=True)
     threading.Thread(target=follow, daemon=True).start()
 
@@ -2820,7 +2935,7 @@ def cmd_check(a):
         log_gate(a.hook, hook, blocked, msg)
     if a.hook == "stop" and session_id(hook):
         try:
-            keep_refs(session_id(hook))
+            keep_session(session_id(hook))
         except Exception:
             pass
     if a.hook == "pr" and isinstance(hook, dict) and hook.get("mcp_server_name"):

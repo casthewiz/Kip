@@ -34,7 +34,7 @@ main { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; min-heigh
 .mascot { flex: none; image-rendering: pixelated; }
 .card:hover { background: var(--panel); }
 .card[aria-current="true"] { background: var(--accent-soft); }
-.card.idle { opacity: .55; }
+.card.idle:not([aria-current="true"]) { opacity: .55; }
 .chip.tree { background: var(--line); color: var(--dim); }
 .chip.tree.gone { text-decoration: line-through; }
 .row { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -112,6 +112,17 @@ ol.timeline { list-style: none; margin: 0; padding: 0; }
 .family .ghost > .node { border-style: dashed; border-color: var(--line); color: var(--dim); }
 .family .ghost > .node .mascot { opacity: .6; }
 a { color: var(--accent); }
+.asked { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.asked.long { max-height: 9em; overflow: hidden; cursor: pointer; }
+.asked.long.open { max-height: none; }
+#list > details { border: 0; border-radius: 0; background: none; padding: 0; margin: 0; }
+#list > details > summary { padding: 12px 16px; color: var(--dim); font-size: 12px; }
+.link { border: 0; background: none; color: var(--accent); font: inherit; font-size: 12px; padding: 0; cursor: pointer; }
+.rename { font: inherit; width: 100%; padding: 4px 8px; border: 1px solid var(--accent); border-radius: 6px; background: var(--panel); color: inherit; }
+#detail .tabs { margin: 0 0 16px; }
+#detail .card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); margin-bottom: 6px; padding: 10px 12px; }
+#detail .card:hover { border-color: var(--accent); }
+#detail .card.ghost { border-style: dashed; opacity: .7; }
 .runs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .runs button { font: inherit; font-size: 12px; border: 1px solid var(--line); background: var(--panel); color: inherit;
   border-radius: 8px; padding: 6px 10px; cursor: pointer; text-align: left; }
@@ -165,24 +176,28 @@ dialog#zoom img { max-width: 96vw; max-height: 96vh; display: block; cursor: zoo
 <body>
 <header>
   <h1>Kip</h1>
-  <nav class="tabs" aria-label="View"><button id="tabSessions">Sessions</button><button id="tabRuns">Runs</button><button id="tabRefs">References</button></nav>
-  <label class="toggle"><input type="checkbox" id="activeOnly"> <span id="filterText">Active only</span></label>
+  <label class="toggle"><input type="checkbox" id="activeOnly"> Active only</label>
   <span class="conn" id="conn"><span class="dot"></span><span id="connText">connecting</span></span>
 </header>
 <main>
-  <nav id="list" aria-label="List"></nav>
-  <section id="detail"><p class="empty">Pick a session.</p></section>
+  <nav id="list" aria-label="Sessions"></nav>
+  <section id="detail"><p class="empty">Loading.</p></section>
   <dialog id="zoom"><img alt=""></dialog>
 </main>
 <script>
 const STAGES = __STAGES__;  // receipt.py serve fills in its STAGES
 const VERSION = __VERSION__;  // and a hash of this file as it loaded it
 const KIND = { tool: "tool", start: "start", stop: "stop", pr: "PR", prompt: "prompt", response: "reply", ask: "approval", resume: "resumed" };
-const fromHash = key => decodeURIComponent((location.hash.match(new RegExp(key + "=([^&]+)")) || [])[1] || "");
-let rows = [], selected = fromHash("session"), events = [];
-let runs = [], runSelected = fromHash("run"), view = runSelected || location.hash === "#runs" ? "runs" : "sessions";
-let refs = [], repoSelected = fromHash("repo");
-if (repoSelected || location.hash === "#refs") view = "refs";
+const TABS = { overview: "Overview", runs: "Runs", refs: "References" };
+let rows = [], earlier = [], runs = null, refs = [], sessionRefs = [], events = [];  // runs: null until first read
+let at = fromHash();  // where the page is: { session ("" for all of them), tab, run, repo }
+
+// Links from before the tabs were a session's (#run=, #repo=, #runs, #refs) still open what they named.
+function fromHash() {
+  const q = new URLSearchParams(location.hash.slice(1)), get = k => q.get(k) || "";
+  const tab = get("tab") || (get("run") || q.has("runs") ? "runs" : get("repo") || q.has("refs") ? "refs" : "overview");
+  return { session: get("session"), tab: TABS[tab] ? tab : "overview", run: get("run"), repo: get("repo") };
+}
 const $ = id => document.getElementById(id);
 
 function h(tag, attrs, ...kids) {
@@ -230,30 +245,42 @@ function mascot(m, size) {
   return h("img", { class: "mascot", src: `/kip-${m}.svg`, width: size, height: size, alt: "Kip: " + MOODS[m], title: MOODS[m] });
 }
 
-function renderList() {
-  $("tabSessions").setAttribute("aria-pressed", view === "sessions");
-  $("tabRuns").setAttribute("aria-pressed", view === "runs");
-  $("tabRefs").setAttribute("aria-pressed", view === "refs");
-  $("activeOnly").parentElement.hidden = view === "refs";
-  $("filterText").textContent = view === "runs" ? "Needs attention" : "Active only";
-  if (view === "runs") return renderRuns();
-  if (view === "refs") return renderRefs();
-  const activeOnly = $("activeOnly").checked;
-  const shown = rows.filter(r => !activeOnly || r.active || r.session === selected);
-  $("list").replaceChildren(...(shown.length ? shown.map(r => h("button", {
-      class: "card" + (r.active ? "" : " idle"), "aria-current": r.session === selected ? "true" : "false",
-      onclick: () => select(r.session),
-    },
-    mascot(r.mood, 40),
+const session = id => rows.find(r => r.session === id) || earlier.find(r => r.session === id);
+const allRuns = () => runs || [];
+const wrote = id => allRuns().filter(x => x.writers[id]);
+
+// What a session is called: the user's name for it, the problem its first plan states, what it was first asked, or
+// for one from before Kip kept that, its branch.
+function sessionTitle(r) {
+  const planned = wrote(r.session).filter(x => x.problem).pop();
+  return r.name || planned?.problem || (r.asked || "").split("\n")[0].trim() || r.branch || "Session " + r.session.slice(0, 8);
+}
+
+function sessionCard(r) {
+  return h("button", { class: "card" + (r.active ? "" : " idle"), "data-session": r.session, "aria-current": r.session === at.session ? "true" : "false",
+      onclick: () => go({ session: r.session, run: "" }) },
+    mascot(r.mood || "waiting", 32),
     h("div", { class: "grow" },
       h("div", { class: "row" },
-        h("div", { class: "grow title" }, title(r)),
+        h("div", { class: "grow title", title: sessionTitle(r) }, sessionTitle(r)),
         r.blocked ? h("span", { class: "loop", title: "stops in a row the gate blocked" }, "↻ " + r.blocked) : null,
-        r.stage ? h("span", { class: "chip" }, r.stage) : null),
-      h("div", { class: "row" }, h("span", { class: "sub grow" }, `${r.host || "?"} · ${r.session.slice(0, 8)}`),
-        r.linked ? treeChip(r.worktree) : null, h("span", { class: "when", "data-at": r.last }, ago(r.last))),
-      r.tool ? h("div", { class: "tool" }, r.tool) : null)))
-    : [h("p", { class: "empty" }, "No sessions yet. They appear as agents run.")]));
+        r.active && r.stage ? h("span", { class: "chip" }, r.stage) : null),
+      h("div", { class: "row" }, h("span", { class: "sub grow title", style: "font-weight: 400" }, [r.repo, r.host].filter(Boolean).join(" · ")),
+        h("span", { class: "when", "data-at": r.last }, ago(r.last))),
+      r.active && r.tool ? h("div", { class: "tool" }, r.tool) : null));
+}
+
+// Every session, whichever tab is open: the log's, then those only kip.db still knows.
+function renderList() {
+  const activeOnly = $("activeOnly").checked, focused = document.activeElement?.dataset?.session;
+  const shown = rows.filter(r => !activeOnly || r.active || r.session === at.session);
+  const setAside = r => wrote(r.session).length && wrote(r.session).every(x => x.state === "orphaned");
+  const old = earlier.filter(r => r.session === at.session || !activeOnly && !setAside(r)), open = $("earlier")?.open || old.some(r => r.session === at.session);
+  $("list").replaceChildren(h("button", { class: "card", "data-session": "", "aria-current": at.session ? "false" : "true", onclick: () => go({ session: "", run: "" }) },
+      h("div", { class: "grow" }, h("div", { class: "title" }, "All sessions"), h("div", { class: "sub" }, "every run, and references by repo"))),
+    ...shown.map(sessionCard),
+    ...(old.length ? [h("details", { id: "earlier", open: open ? "" : null }, h("summary", {}, `Earlier (${old.length})`), old.map(sessionCard))] : []));
+  if (focused != null) $("list").querySelector(`[data-session="${CSS.escape(focused)}"]`)?.focus();  // a redraw keeps the keyboard's place
 }
 
 const cut = (s, n) => s.length > n ? s.slice(0, n - 1) + "…" : s;
@@ -288,7 +315,7 @@ function eventItem(e, fresh) {
 // Read from a verdict's words (receipt.py's verdict()), never its emoji.
 const tone = v => { const w = v.slice(v.indexOf(" ") + 1); return w === "verified" ? "ok" : /^(refuted|check can't fail)/.test(w) ? "bad" : "warn"; };
 const link = (href, text) => href ? h("a", { href, target: "_blank", rel: "noopener" }, text) : text;
-let review = null;  // the run open in the review panel: { id, body, data }
+let review = null;  // the run open in the Runs tab: { id, body, data }
 
 function tally(counts) {
   return h("span", { class: "tally" }, Object.entries(counts || {}).map(([v, n]) => h("span", { class: "v " + tone(v), title: v }, `${v.split(" ")[0]} ${n}`)));
@@ -306,39 +333,6 @@ const refsSegment = d => (d.refs || []).length ? h("div", { class: "segments" },
 
 function segment(name, items, none) {
   return h("div", { class: "segment" }, h("h3", {}, name), items.length ? h("ul", {}, items) : h("p", { class: "none" }, none));
-}
-
-// What the session touched: the family of every run it saw or wrote, the worktrees it worked in, the issues it's tied
-// to, where its receipts go, and what it read from outside.
-function segments(r) {
-  const sinks = new Map();
-  for (const x of r.runs || []) for (const s of x.sinks) sinks.set(s.name + " " + (s.url || ""), s);
-  const families = new Set(runs.filter(x => (r.runs || []).some(y => y.id === x.id) || x.writers[r.session] || x.branch_only.includes(r.session))
-    .map(x => rootOf(x.id).id));
-  return h("div", { class: "segments" },
-    families.size ? h("div", { class: "segment wide" }, h("h3", {}, "Family"), [...families].map(id => familyTree(id, { session: r.session }))) : null,
-    segment("Worktrees", (r.worktrees || []).map(w => h("li", { title: w.path }, w.linked ? treeChip(w.path, w.live)
-      : h("span", { class: "grow" }, "main checkout · " + w.path.split("/").pop()))), "No worktree recorded."),
-    segment("Issues", (r.issues || []).map(i => h("li", {}, h("span", { class: "grow" }, i.key), h("span", { class: "n" }, "via " + i.via))),
-      "No Linear, Jira or GitHub issue: no run publishes to one, and no tracker call named one."),
-    segment("Sinks", [...sinks.values()].map(s => h("li", {}, h("span", { class: "grow" }, link(s.url, s.name)),
-      h("span", { class: "n" }, s.url ? "published" : s.name === "local" ? "kip.db" : "not published yet"))),
-      "No receipts run, so nothing is recorded or published."),
-    segment("Sources", (r.sources || []).map(s => h("li", { title: s.name }, h("span", { class: "kindtag" }, s.kind),
-      h("span", { class: "grow" }, s.kind === "web" || s.kind === "link" ? link(s.name, s.name) : s.name), h("span", { class: "n" }, "×" + s.count))),
-      "No web, search or MCP calls, and no links in prompts."));
-}
-
-function receipts(r) {
-  const open = Object.entries(r.open || {}), expanded = new Set([...document.querySelectorAll("#head details[open]")].map(d => d.dataset.kind));
-  return [h("h3", {}, "Receipts"),
-    (r.runs || []).length ? h("div", { class: "runs" }, r.runs.slice().reverse().map(x => h("button", {
-      "aria-pressed": review && review.id === x.id ? "true" : "false", onclick: () => openRun(x.id) },
-      x.id, x.branch ? " · " + x.branch : "", x.finished ? " · finished" : "", tally(x.claims))))
-      : h("p", { class: "none" }, "No receipts run in this session."),
-    open.length ? h("p", { class: "meta" }, "Open in run " + r.run.split("/").pop()) : null,
-    open.map(([kind, lines]) => h("details", { "data-kind": kind, open: expanded.has(kind) ? "" : null },
-      h("summary", {}, `${kind} (${lines.length})`), h("ul", {}, lines.map(l => h("li", {}, l)))))];
 }
 
 function fileItem(f) {
@@ -365,24 +359,14 @@ function claimItem(c, open) {
     c.files.length ? h("div", { class: "media" }, c.files.map(fileItem)) : null);
 }
 
-function renderReview() {
-  const el = $("review");
-  if (!el) return;
-  if (!review || !review.data) return el.replaceChildren();
-  const d = review.data, expanded = new Set(el.dataset.run === d.id ? [...el.querySelectorAll("details[open]")].map(x => x.dataset.claim) : []);
-  el.dataset.run = d.id;
-  el.replaceChildren(h("div", {}, h("p", { class: "meta" }, `run ${d.id} · ${d.level} · ${d.target || "commit " + (d.commit || "?").slice(0, 7)}`),
-    refsSegment(d), d.claims.length ? d.claims.map(c => claimItem(c, expanded.has(c.id))) : h("p", { class: "none" }, "No claims yet.")));
-}
-
 // Fetch a run for review; redraw only when it changed, so a playing video or an open claim survives live updates.
 async function openRun(id) {
-  if (!review || review.id !== id) { review = { id }; if (view === "sessions") { renderDetail(); renderReview(); } }
+  if (!review || review.id !== id) review = { id };
   let body;
   try { body = await (await fetch("/api/runs/" + encodeURIComponent(id))).text(); } catch (_) { return; }
   if (review?.id !== id || body === review.body) return;
   try { review = { id, body, data: JSON.parse(body) }; } catch (_) { return; }
-  if (view === "runs") renderUnits(); else renderReview();
+  renderUnits();
 }
 
 function zoom(src, alt) {
@@ -391,119 +375,220 @@ function zoom(src, alt) {
   $("zoom").showModal();
 }
 
-function renderDetail(full) {
-  delete $("detail").dataset.run;  // the Runs view's panel is gone once a session shows
-  const r = rows.find(x => x.session === selected);
-  if (!r) { $("detail").replaceChildren(h("p", { class: "empty" }, selected ? "That session isn't in the log." : "Pick a session.")); return; }
-  const head = [
-    h("div", { class: "headline" }, mascot(r.mood, 64), h("div", { class: "grow" },
-      h("h2", {}, title(r, true)),
-      h("p", { class: "meta" }, `${r.host} · ${r.session} · last seen ${ago(r.last)} · ${MOODS[r.mood]}`))),
+// A prompt or reply, folded when it's long.
+function passage(text) {
+  const long = text.length > 600 || text.split("\n").length > 6;
+  return h("p", { class: "asked" + (long ? " long" : ""), title: long && "click to show all", onclick: ev => ev.currentTarget.classList.toggle("open") }, text);
+}
+
+// What a session did, from what Kip keeps: its first prompt, its last reply, what's open, and its runs.
+function renderOverview(r) {
+  const own = wrote(r.session), open = own.filter(x => x.state === "open"), current = own.some(x => r.run && x.id === r.run.split(/[\\/]/).pop());
+  const beside = allRuns().filter(x => x.branch_only.includes(r.session)), reasons = Object.entries(current && r.open || {});
+  const expanded = new Set([...document.querySelectorAll("#head details[open]")].map(d => d.dataset.kind));
+  const sinks = new Map(own.flatMap(x => x.sinks).map(s => [s.name + " " + (s.url || ""), s]));
+  const unfolded = [...document.querySelectorAll("#head .asked")].map(p => p.classList.contains("open"));
+  const head = h("div", { id: "head" },
+    h("h3", {}, "Asked for"), r.asked ? passage(r.asked) : h("p", { class: "none" }, "Not kept for this session."),
+    h("h3", {}, r.mood === "working" ? "Last reply" : "Ended with"), r.said ? passage(r.said) : h("p", { class: "none" }, "No reply kept."),
+    h("h3", {}, "Still open"),
+    !runs ? h("p", { class: "none" }, "Reading runs.") : !own.length ? h("p", { class: "none" }, "This session recorded no run, so Kip can't say.")
+      : !open.length ? h("p", { class: "none" }, "Nothing: every run it wrote to is settled.")
+      : [open.map(x => runCard(x)), reasons.map(([kind, lines]) => h("details", { "data-kind": kind, open: expanded.has(kind) ? "" : null },
+        h("summary", {}, `${kind} (${lines.length})`), h("ul", {}, lines.map(l => h("li", {}, l)))))],
+    own.length > open.length ? [h("h3", {}, "Settled runs"), own.filter(x => x.state !== "open").map(x => runCard(x))] : null,
+    beside.length ? [h("h3", {}, "Same branch, not this session's work"), beside.map(x => runCard(x, 0, true))] : null,
+    h("h3", {}, "Stages"),
     h("div", { class: "pipeline", role: "list", "aria-label": "Stages" }, STAGES.map(s => h("div", {
       role: "listitem",
       class: "step" + ((r.reached || []).includes(s) ? " reached" : "") + (r.stage === s ? " current" + (r.blocked ? " stuck" : "") : ""),
     }, s, r.stage === s && r.blocked ? ` ↻${r.blocked}` : ""))),
-    segments(r),
-    receipts(r)];
-  if (!full && $("head")) return $("head").replaceChildren(...head.flat(Infinity).filter(x => x != null));
-  $("detail").replaceChildren(h("div", { id: "head" }, head), h("div", { id: "review" }), h("h3", {}, "Timeline"),
-    h("ol", { class: "timeline", id: "timeline" }, events.slice().reverse().map(e => eventItem(e))));
-  renderReview();
+    h("div", { class: "segments" },
+      segment("Worktrees", (r.worktrees || []).map(w => h("li", { title: w.path }, w.linked ? treeChip(w.path, w.live)
+        : h("span", { class: "grow" }, "main checkout · " + w.path.split("/").pop()))), "No worktree recorded."),
+      segment("Sinks", [...sinks.values()].map(s => h("li", {}, h("span", { class: "grow" }, link(s.url, s.name)),
+        h("span", { class: "n" }, s.url ? "published" : s.name === "local" ? "kip.db" : "not published yet"))),
+        "Nothing recorded or published.")));
+  head.querySelectorAll(".asked").forEach((p, i) => p.classList.toggle("open", !!unfolded[i]));
+  if ($("head")) return $("head").replaceWith(head);  // the timeline keeps its open rows
+  $("body").replaceChildren(head, h("h3", {}, "Timeline"),
+    events.length ? h("ol", { class: "timeline", id: "timeline" }, events.slice().reverse().map(e => eventItem(e)))
+      : h("p", { class: "none" }, "None left: the session log keeps 14 days."));
 }
 
-async function refresh() {
-  const get = u => fetch(u).then(r => r.ok ? r.json() : null, () => null);  // one failing list never stalls the other
-  const render = () => {
-    try {
-      renderList();
-      if (view === "runs") renderRunDetail(); else if (view === "refs") renderRepoRefs(); else if (selected) renderDetail();
-    } catch (_) {}
-  };
-  const [s, f] = await Promise.all([get("/api/sessions"), view === "refs" ? get("/api/refs") : null]);
-  rows = s || rows; refs = f || refs;
-  if (view === "refs") render();
-  // asked for last: it runs git for every open run, and the server's other reads wait on it
-  if (view !== "sessions" || selected) runs = await get("/api/runs") || runs;
+async function rename(id, name) {
+  const saved = await fetch(`/api/sessions/${encodeURIComponent(id)}/name`, { method: "POST", body: name }).then(r => r.ok && r.json(), () => null);
+  if (saved) session(id).name = saved.name;
+  naming = false;
+  render();
+  if (!saved) $("nameError").textContent = "Couldn't save that name.";
+}
+
+let naming = false;  // the title is being edited: redraws leave it be
+function renderHeading(r) {
+  if (naming && $("name")) return;
+  const heading = r ? h("div", { class: "headline" }, mascot(r.mood || "waiting", 48), h("div", { class: "grow" },
+      naming ? h("input", { id: "name", class: "rename", "aria-label": "Session name", maxlength: 120, value: sessionTitle(r), onkeydown: ev => {
+        if (ev.key === "Enter") rename(r.session, ev.target.value); else if (ev.key === "Escape") { naming = false; ev.target.id = ""; render(); } } })
+        : h("div", { class: "row" }, h("h2", {}, sessionTitle(r)), h("button", { class: "link", onclick: () => { naming = true; render(); $("name").select(); } }, "Rename")),
+      h("p", { class: "meta" }, title(r, true), ` · ${r.host || "host unknown"} · ${r.session.slice(0, 8)} · last seen ${ago(r.last)}${r.mood ? " · " + MOODS[r.mood] : ""}`,
+        h("span", { id: "nameError", role: "alert" }))))
+    : h("div", { class: "headline" }, h("h2", {}, "All sessions"));
+  $("heading").replaceChildren(heading);
+}
+
+// The tab shown: Overview is one session's, so with all of them picked it's Runs.
+const tabNow = () => at.session || at.tab !== "overview" ? at.tab : "runs";
+
+function render() {
+  renderList();
+  const r = at.session && session(at.session), tab = tabNow(), key = at.session + " " + tab;
+  if (at.session && !r) return $("detail").replaceChildren(h("p", { class: "empty" }, runs ? "Kip doesn't know that session." : "Loading."));
+  if (!$("body")) $("detail").replaceChildren(h("div", { id: "heading" }), h("nav", { id: "tabs", class: "tabs", "aria-label": "View" }), h("div", { id: "body" }));
+  renderHeading(r);
+  const count = { runs: runs && r ? ` ${sessionRuns(r.session).length}` : "", refs: r ? ` ${plansOf(x => x.writers[r.session]).length + sessionRefs.length}` : "" };
+  if (!$("tabs").children.length || $("tabs").dataset.all !== String(!r)) {
+    $("tabs").dataset.all = !r;
+    $("tabs").replaceChildren(...Object.keys(TABS).filter(t => r || t !== "overview").map(t => h("button", { "data-tab": t, onclick: () => go({ tab: t }) })));
+  }
+  for (const b of $("tabs").children) {
+    b.textContent = TABS[b.dataset.tab] + (count[b.dataset.tab] || "");
+    b.setAttribute("aria-pressed", b.dataset.tab === tab);
+  }
+  if ($("body").dataset.key !== key) { $("body").replaceChildren(); $("body").dataset.key = key; }
+  if (tab === "overview") renderOverview(r); else if (tab === "runs") renderRuns(); else renderRefs();
+}
+
+// Move to another session, tab, run or repo; what isn't named stays as it is.
+async function go(next, push = true) {
+  const from = at.session;
+  at = { ...at, ...next };
+  if (from !== at.session) { events = []; sessionRefs = []; naming = false; $("body")?.removeAttribute("data-key"); }
+  if (push) {
+    const q = new URLSearchParams(Object.entries({ ...at, tab: tabNow() }).filter(([, v]) => v));
+    history.pushState(null, "", "#" + q);
+  }
+  render();
+  if (push && matchMedia("(max-width: 760px)").matches) $("detail").scrollIntoView({ behavior: "smooth" });
+  if (from !== at.session) await loadSession();
+  if (tabNow() === "refs" && !at.session) { refs = await read("/api/refs") || refs; render(); }
+}
+
+const read = u => fetch(u).then(r => r.ok ? r.json() : null, () => null);  // one failing list never stalls another
+
+async function loadSession() {
+  const id = at.session;
+  if (!id) return;
+  const [e, f] = await Promise.all([read("/api/sessions/" + encodeURIComponent(id)), read("/api/refs/" + encodeURIComponent(id))]);
+  if (id !== at.session) return;  // moved on while it loaded
+  events = e || []; sessionRefs = f || [];
+  $("body")?.removeAttribute("data-key");
   render();
 }
 
-async function select(id) {
-  view = "sessions";
-  selected = id;
-  review = null;
-  history.replaceState(null, "", "#session=" + encodeURIComponent(id));
-  events = await (await fetch("/api/sessions/" + encodeURIComponent(id))).json();
-  if (!runs.length) runs = await (await fetch("/api/runs")).json();
-  renderList();
-  renderDetail(true);
-  const r = rows.find(x => x.session === id), latest = r && r.run && r.run.split("/").pop();
-  if (latest && r.runs.some(x => x.id === latest)) openRun(latest);
-  if (matchMedia("(max-width: 760px)").matches) $("detail").scrollIntoView({ behavior: "smooth" });
+async function refresh() {
+  const id = at.session;
+  const [s, f, all] = await Promise.all([read("/api/sessions"), id && read("/api/refs/" + encodeURIComponent(id)),
+    !id && tabNow() === "refs" ? read("/api/refs") : null]);
+  rows = s || rows; refs = all || refs;
+  if (id === at.session) sessionRefs = f || sessionRefs;
+  render();
+  runs = await read("/api/runs") || runs;  // asked for last: it runs git for every open run, and the server's other reads wait on it
+  render();
 }
 
 const short = sha => sha ? sha.slice(0, 7) : "—";
 const nWrites = n => `${n} write${n > 1 ? "s" : ""}`;
 
-// Runs newest first, each plan's unit runs right under it, theirs under them.
-function renderRuns() {
-  const attentionOnly = $("activeOnly").checked, byId = new Map(runs.map(x => [x.id, x]));
+// Runs newest first, each plan's unit runs right under it, theirs under them: [run, depth] for those `ok` picks.
+function nested(ok) {
+  const byId = new Map(allRuns().filter(ok).map(x => [x.id, x]));
   const nest = (x, depth) => [[x, depth], ...x.children.map(id => byId.get(id)).filter(Boolean).flatMap(c => nest(c, depth + 1))];
-  const ordered = runs.filter(x => !byId.has(x.parent)).flatMap(x => nest(x, 0));
-  const shown = ordered.filter(([x]) => !attentionOnly || x.attention || x.id === runSelected);
-  $("list").replaceChildren(...(shown.length ? shown.map(([x, depth]) => h("button", {
-      class: "card", style: depth ? `padding-left: ${16 + 12 * depth}px` : null, "aria-current": x.id === runSelected ? "true" : "false",
-      onclick: () => selectRun(x.id) },
-    mascot(runMood(x), 40),
-    h("div", { class: "grow" },
-      h("div", { class: "row" },
-        h("div", { class: "grow title" }, title(x)),
-        x.flags.length ? h("span", { class: "loop" + (x.attention ? "" : " past"), title: x.flags.join("\n") }, "⚑ " + x.flags.length) : null,
-        h("span", { class: `state ${x.state}` }, x.state)),
-      h("div", { class: "row" }, h("span", { class: "sub grow" }, `${x.unit ? "unit " + x.unit + " · " : ""}${x.id} · ${x.level}`),
-        x.worktree && x.worktree.linked ? treeChip(x.worktree.path, x.worktree.live) : null,
-        h("span", { class: "when", "data-at": x.created_at }, ago(x.created_at))),
-      h("div", { class: "row" }, tally(x.claims)))))
-    : [h("p", { class: "empty" }, attentionOnly ? "No open run needs attention." : "No receipts runs yet.")]));
+  return [...byId.values()].filter(x => !byId.has(x.parent)).flatMap(x => nest(x, 0));
 }
 
-const runLink = (id, text = id) => h("a", { href: "#run=" + encodeURIComponent(id), onclick: ev => { ev.preventDefault(); selectRun(id); } }, text);
+// A session's runs: those it wrote to, and every run under a plan of its own, whichever session built it.
+function sessionRuns(id) {
+  const parents = new Map(allRuns().map(x => [x.id, x.parent])), own = new Set(wrote(id).map(x => x.id));
+  const under = rid => rid && (own.has(rid) || under(parents.get(rid)));
+  return nested(x => under(x.id));
+}
+
+function runCard(x, depth = 0, ghost) {
+  return h("button", { class: "card" + (ghost ? " ghost" : ""), style: depth ? `margin-left: ${16 * depth}px; width: calc(100% - ${16 * depth}px)` : null, onclick: () => selectRun(x.id) },
+    mascot(runMood(x), 32),
+    h("div", { class: "grow" },
+      h("div", { class: "row" },
+        h("div", { class: "grow title" }, x.problem || x.branch || x.id),
+        x.flags.length ? h("span", { class: "loop" + (x.attention ? "" : " past"), title: x.flags.join("\n") }, "⚑ " + x.flags.length) : null,
+        h("span", { class: `state ${x.state}` }, x.state)),
+      h("div", { class: "row" }, h("span", { class: "sub grow" }, [x.repo, x.unit && "unit " + x.unit, x.id, x.level, x.via].filter(Boolean).join(" · ")),
+        x.worktree && x.worktree.linked ? treeChip(x.worktree.path, x.worktree.live) : null,
+        h("span", { class: "when", "data-at": x.created_at }, ago(x.created_at))),
+      h("div", { class: "row" }, tally(x.claims))));
+}
+
+// The Runs tab: a session's runs to swap between, over the one that's open (its newest until one is picked); or every
+// run, for triage, until one is picked.
+function renderRuns() {
+  const body = $("body"), runsHere = at.session ? sessionRuns(at.session) : [], id = at.run || runsHere[0]?.[0].id;
+  if (!runs) return body.replaceChildren(h("p", { class: "empty" }, "Reading runs."));
+  if (!id) {
+    review = null;
+    if (at.session) return body.replaceChildren(h("p", { class: "empty" }, "This session recorded no run."));
+    const attention = recall("kip.attentionOnly") === "1", shown = nested(() => true).filter(([x]) => !attention || x.attention);
+    const kept = document.activeElement?.id === "attention";
+    body.replaceChildren(h("p", {}, h("label", { class: "toggle" }, h("input", { type: "checkbox", id: "attention", checked: attention ? "" : null,
+        onchange: ev => { remember("kip.attentionOnly", ev.target.checked ? "1" : "0"); render(); } }), " Needs attention")),
+      ...shown.map(([x, depth]) => runCard(x, depth)), shown.length ? "" : h("p", { class: "empty" }, attention ? "No open run needs attention." : "No receipts runs yet."));
+    if (kept) $("attention").focus();
+    return;
+  }
+  if (!$("run")) body.replaceChildren(h("div", { id: "swap" }), h("div", { id: "run" }));
+  $("swap").replaceChildren(at.session ? h("div", { class: "runs" }, runsHere.map(([x, depth]) => h("button", { "aria-pressed": x.id === id ? "true" : "false",
+      title: x.id, onclick: () => selectRun(x.id) }, "↳ ".repeat(depth), x.unit ? `unit ${x.unit} · ` : "", cut(x.problem || x.branch || x.id, 50), tally(x.claims))))
+    : h("p", {}, h("button", { class: "link", onclick: () => go({ run: "" }) }, "‹ All runs")));
+  renderRunDetail(id);
+}
+
+const runLink = (id, text = id) => h("a", { href: "#tab=runs&run=" + encodeURIComponent(id), onclick: ev => { ev.preventDefault(); selectRun(id); } }, text);
 
 // The top of a run's family: its plan, as far up as kip.db has it.
 function rootOf(id) {
-  let x = runs.find(y => y.id === id);
-  while (x && runs.some(y => y.id === x.parent)) x = runs.find(y => y.id === x.parent);
+  let x = allRuns().find(y => y.id === id);
+  while (x && allRuns().some(y => y.id === x.parent)) x = allRuns().find(y => y.id === x.parent);
   return x;
 }
 
 // A run's family as a tree: the top of its plan, its unit runs under it, and under each run the sessions that wrote it
-// and, dashed, those that only shared its branch. `current` ({ run: id } or { session: id }) is highlighted.
-function familyTree(runId, current) {
-  const byId = new Map(runs.map(x => [x.id, x])), root = rootOf(runId);
+// and, dashed, those that only shared its branch. The run and the picked session are highlighted.
+function familyTree(runId) {
+  const byId = new Map(allRuns().map(x => [x.id, x])), root = rootOf(runId);
   if (!root) return null;
   const node = (here, go, ...kids) => go ? h("button", { class: "node", "aria-current": here ? "true" : "false", onclick: go }, kids)
     : h("span", { class: "node" }, kids);
-  const session = (sid, note, ghost) => {
-    const r = rows.find(x => x.session === sid);
-    return h("li", { class: ghost ? "ghost" : null }, node(current.session === sid, r && (() => select(sid)),
-      r ? mascot(r.mood, 18) : null, h("span", { class: "grow label", title: sid }, sid.slice(0, 8), r ? h("span", { class: "sub" }, " · " + (r.host || "?")) : null),
+  const writer = (sid, note, ghost) => {
+    const r = session(sid);
+    return h("li", { class: ghost ? "ghost" : null }, node(at.session === sid, r && (() => go({ session: sid, run: runId })),
+      r ? mascot(r.mood || "waiting", 18) : null, h("span", { class: "grow label", title: sid }, sid.slice(0, 8), r ? h("span", { class: "sub" }, " · " + sessionTitle(r)) : null),
       h("span", { class: "n" }, note)));
   };
   const run = x => h("li", {},
-    node(current.run === x.id, () => selectRun(x.id), mascot(runMood(x), 20),
+    node(runId === x.id, () => selectRun(x.id), mascot(runMood(x), 20),
       h("span", { class: "grow label", title: x.id }, x.unit ? "unit " + x.unit + " · " : x.children.length ? "plan · " : "", x.id),
       h("span", { class: `state ${x.state}` }, x.state), x.worktree && x.worktree.linked ? treeChip(x.worktree.path, x.worktree.live) : null, tally(x.claims)),
     h("ul", {},
-      Object.entries(x.writers).sort((a, b) => b[1] - a[1]).map(([sid, n]) => session(sid, nWrites(n))),
+      Object.entries(x.writers).sort((a, b) => b[1] - a[1]).map(([sid, n]) => writer(sid, nWrites(n))),
       x.unknown_writes ? h("li", { class: "ghost" }, h("span", { class: "node" }, h("span", { class: "grow label" }, "no session recorded"), h("span", { class: "n" }, nWrites(x.unknown_writes)))) : null,
-      x.branch_only.map(sid => session(sid, "branch only", true)),
+      x.branch_only.map(sid => writer(sid, "branch only", true)),
       x.children.map(id => byId.get(id)).filter(Boolean).map(run)));
   return h("ul", { class: "family" }, run(root));
 }
 
 // A run for triage: how it stands and settled, the commits it covers, its family tree, then its claims by unit.
-function renderRunDetail() {
-  const x = runs.find(r => r.id === runSelected);
-  if (!x) { $("detail").replaceChildren(h("p", { class: "empty" }, runSelected ? "That run isn't in kip.db." : "Pick a run.")); return; }
+function renderRunDetail(id) {
+  const el = $("run"), x = allRuns().find(r => r.id === id);
+  if (!x) { delete el.dataset.run; return el.replaceChildren(h("p", { class: "empty" }, "That run isn't in kip.db.")); }
   const how = x.state === "open" ? "" : ` · ${x.via || "how unknown"}${x.reason && x.via !== x.reason ? ": " + x.reason : ""}`;
   const m = runMood(x);
   const top = h("div", {},
@@ -516,18 +601,19 @@ function renderRunDetail() {
     h("div", { class: "segments" },
       segment("Commits", [["started on", x.commits.start], ["left the base at", x.commits.fork], ["published at", x.commits.published],
         ["finished at", x.commits.finished]].map(([what, sha]) => h("li", {}, h("span", { class: "grow" }, what), h("span", { class: "sha", title: sha || "" }, short(sha)))), ""),
-      h("div", { class: "segment wide" }, h("h3", {}, "Family"), familyTree(x.id, { run: x.id }))));
-  if ($("detail").dataset.run === x.id && $("review")) return $("detail").firstChild.replaceWith(top);  // keep open claims
-  $("detail").dataset.run = x.id;
-  $("detail").replaceChildren(top, h("div", { id: "review" }));
-  if (review && review.id === x.id) renderUnits(); else openRun(x.id);
+      h("div", { class: "segment wide" }, h("h3", {}, "Family"), familyTree(x.id))));
+  if (el.dataset.run === x.id) return el.firstChild.replaceWith(top);  // keep open claims
+  el.dataset.run = x.id;
+  el.replaceChildren(top, h("div", { id: "review" }));
+  renderUnits();  // what's already read, while it's read again
+  openRun(x.id);
 }
 
 // The run's claims grouped by the kip-decompose unit each belongs to, in the order the units can be built; claims
 // without one come last.
 function renderUnits() {
   const el = $("review");
-  if (!el || !review || review.id !== runSelected || !review.data) return;
+  if (!el || !review?.data || $("run").dataset.run !== review.id) return;
   const expanded = new Set([...el.querySelectorAll("details[open]")].map(d => d.dataset.claim)), groups = new Map();
   for (const c of review.data.claims) groups.set(c.unit || "", [...(groups.get(c.unit || "") || []), c]);
   const claims = u => (groups.get(u) || []).map(c => claimItem(c, expanded.has(c.id)));
@@ -538,21 +624,13 @@ function renderUnits() {
     units.length || rest.length ? null : h("p", { class: "none" }, "No claims yet.")].filter(Boolean));
 }
 
-async function selectRun(id) {
-  view = "runs";
-  runSelected = id;
-  history.replaceState(null, "", "#run=" + encodeURIComponent(id));
-  if (!runs.length) runs = await (await fetch("/api/runs")).json();
-  renderList();
-  renderRunDetail();
-  await openRun(id);
-  if (matchMedia("(max-width: 760px)").matches) $("detail").scrollIntoView({ behavior: "smooth" });
-}
+const selectRun = id => go({ tab: "runs", run: id });
 
 const refGroup = r => r.kind === "plan" || r.kind === "design" ? "docs" : r.kind === "issue" ? "issues" : "sources";
 
-// A repo's plans: its runs with units that aren't themselves a plan's unit run, open ones first, each newest first.
-const plansOf = repo => runs.filter(x => x.repo === repo && x.units.length && !x.parent)
+// The plans among the runs `ok` picks: those with units that aren't themselves a plan's unit run, open ones first, each
+// newest first.
+const plansOf = ok => allRuns().filter(x => ok(x) && x.units.length && !x.parent)
   .sort((a, b) => (b.state === "open") - (a.state === "open"));
 
 function planItem(x) {
@@ -564,44 +642,29 @@ function planItem(x) {
     h("span", { class: "when", "data-at": x.created_at }, ago(x.created_at)));
 }
 
-// Every repo with refs or plans.
-const refRepos = () => [...refs, ...[...new Set(runs.map(x => x.repo))]
-  .filter(repo => plansOf(repo).length && !refs.some(x => x.repo === repo)).map(repo => ({ repo, refs: [] }))];
-
-// Repos with their plans and what their sessions pointed at, kept in kip.db past the session log's 14 days.
+// The References tab: what the picked session planned, was built against and read; or, for all of them, a repo's.
 function renderRefs() {
-  const repos = refRepos();
-  $("list").replaceChildren(...(repos.length ? repos.map(x => {
-    const n = { docs: 0, issues: 0, sources: 0 };
-    x.refs.forEach(r => n[refGroup(r)]++);
-    return h("button", { class: "card", "aria-current": x.repo === repoSelected ? "true" : "false", onclick: () => selectRepo(x.repo) },
-      h("div", { class: "grow" }, h("div", { class: "row" }, h("div", { class: "grow title" }, title(x))),
-        h("div", { class: "row" }, h("span", { class: "sub grow" }, `${runs.length ? plansOf(x.repo).length + " plans · " : ""}${n.docs} specs and designs · ${n.issues} issues · ${n.sources} sources`))));
-  }) : [h("p", { class: "empty" }, "No references yet. Each plan, and each session's issues and sources, is kept here.")]));
-}
-
-function renderRepoRefs() {
-  const x = refRepos().find(r => r.repo === repoSelected);
-  if (!x) { $("detail").replaceChildren(h("p", { class: "empty" }, repoSelected ? "No references for that repo." : "Pick a repo.")); return; }
-  const of = g => x.refs.filter(r => refGroup(r) === g);
+  let own = sessionRefs, ok = x => x.writers[at.session], swap = null;
+  if (!at.session) {
+    const repos = [...new Set([...refs, ...plansOf(() => true)].map(x => x.repo))];
+    if (!repos.length) return $("body").replaceChildren(h("p", { class: "empty" }, "No references yet. Each plan, and each session's issues and sources, is kept here."));
+    const repo = repos.includes(at.repo) ? at.repo : repos[0];
+    own = refs.find(x => x.repo === repo)?.refs || [];
+    ok = x => x.repo === repo;
+    swap = h("div", { class: "runs" }, repos.map(r => h("button", { "aria-pressed": r === repo ? "true" : "false", onclick: () => go({ repo: r }) }, r)));
+  }
+  const of = g => own.filter(r => refGroup(r) === g);
   const item = r => { const li = refItem(r); li.append(h("span", { class: "when", "data-at": r.last }, ago(r.last))); return li; };
-  const plans = plansOf(x.repo), open = plans.filter(p => p.state === "open"), settled = plans.slice(open.length);
-  const planned = Object.assign(segment("Plans", open.map(planItem),
-    plans.length ? "None open." : "None yet. kip-decompose records each plan as a receipts run."), { className: "segment wide" });
-  if (settled.length) planned.append(h("details", { id: "settled", open: $("settled")?.open && "" },
+  const plans = plansOf(ok), open = plans.filter(p => p.state === "open"), settled = plans.slice(open.length);
+  const wide = el => { el.classList.add("wide"); return el; };
+  const planned = wide(segment("Plans", (at.session ? plans : open).map(planItem),
+    plans.length ? "None open." : "None recorded. kip-decompose records each plan as a receipts run."));
+  if (!at.session && settled.length) planned.append(h("details", { id: "settled", open: $("settled")?.open && "" },
     h("summary", {}, `${settled.length} settled`), h("ul", {}, settled.map(planItem))));
-  $("detail").replaceChildren(h("h2", {}, title(x)), h("div", { class: "segments" }, runs.length ? planned : null,  // not read yet
-    segment("Specs and designs", of("docs").map(item), "No spec or design doc declared. Plans that rest on one link it with `receipt.py ref`."),
-    segment("Issues", of("issues").map(item), "No tracker issue named yet."),
-    Object.assign(segment("Sources", of("sources").map(item), "No sources yet."), { className: "segment wide" })));
-}
-
-function selectRepo(repo) {
-  view = "refs";
-  repoSelected = repo;
-  history.replaceState(null, "", "#repo=" + encodeURIComponent(repo));
-  renderList();
-  renderRepoRefs();
+  $("body").replaceChildren(swap || "", h("div", { class: "segments" }, runs ? planned : null,  // not read yet
+    segment("Specs and designs", of("docs").map(item), "None declared. Plans that rest on one link it with `receipt.py ref`."),
+    segment("Issues", of("issues").map(item), "No tracker issue named."),
+    wide(segment("Read along the way", of("sources").map(item), "No web, search or MCP calls, and no links in prompts."))));
 }
 
 $("zoom").addEventListener("click", () => $("zoom").close());
@@ -616,14 +679,14 @@ function connect() {
     // a server restarted with a changed page (kip.py install) serves it on reload; this tab still runs the old one
     const now = await fetch("/api/status").then(r => r.json()).catch(() => ({}));
     if (now.version && now.version !== VERSION) return location.reload();
+    earlier = await read("/api/earlier") || earlier;
     refresh();
   };
   es.onerror = () => { $("conn").classList.remove("live"); $("connText").textContent = "reconnecting"; };
   es.onmessage = m => {
     let e; try { e = JSON.parse(m.data); } catch (_) { return; }
-    if (view === "runs" && review) openRun(review.id);
-    else if (String(e.session) === selected) {
-      if (review) openRun(review.id);
+    if (tabNow() === "runs" && review) openRun(review.id);
+    if (String(e.session) === at.session) {
       events.push(e);
       const tl = $("timeline");
       if (tl) tl.prepend(eventItem(e, true));
@@ -632,22 +695,12 @@ function connect() {
   };
 }
 
-const filterKey = () => view === "runs" ? "kip.attentionOnly" : "kip.activeOnly";
-function show(next) {
-  view = next;
-  $("activeOnly").checked = recall(filterKey()) === "1";
-  if (next === "runs") { history.replaceState(null, "", runSelected ? "#run=" + encodeURIComponent(runSelected) : "#runs"); refresh(); }
-  else if (next === "refs") { history.replaceState(null, "", repoSelected ? "#repo=" + encodeURIComponent(repoSelected) : "#refs"); refresh(); }
-  else if (selected) select(selected); else { history.replaceState(null, "", "#"); renderList(); renderDetail(true); }
-}
-$("tabSessions").addEventListener("click", () => show("sessions"));
-$("tabRuns").addEventListener("click", () => show("runs"));
-$("tabRefs").addEventListener("click", () => show("refs"));
-$("activeOnly").checked = recall(filterKey()) === "1";
-$("activeOnly").addEventListener("change", () => { remember(filterKey(), $("activeOnly").checked ? "1" : "0"); renderList(); });
+addEventListener("popstate", () => go(fromHash(), false));
+$("activeOnly").checked = recall("kip.activeOnly") === "1";
+$("activeOnly").addEventListener("change", () => { remember("kip.activeOnly", $("activeOnly").checked ? "1" : "0"); renderList(); });
 setInterval(() => document.querySelectorAll("[data-at]").forEach(el => el.textContent = ago(el.dataset.at)), 15000);
-refresh().then(() => view === "runs" ? runSelected && selectRun(runSelected) : selected && select(selected));
-connect();
+loadSession();
+connect();  // reads the lists once it's up
 </script>
 </body>
 </html>
