@@ -77,9 +77,36 @@ fn refresh_dashboard() {
     let py = env::var("KIP_PYTHON").unwrap_or_else(|_| "python3".into());
     let kip = kip_home().join("kip").join("kip.py");
     if kip.is_file() {
-        let _ = Command::new(py).arg(kip).arg("refresh-dashboard").stdin(Stdio::null()).stdout(Stdio::null())
-            .stderr(Stdio::null()).spawn();
+        // status() collects the child when it exits; a dropped spawn() leaves a zombie until this app quits
+        thread::spawn(move || {
+            Command::new(py).arg(kip).arg("refresh-dashboard").stdin(Stdio::null()).stdout(Stdio::null())
+                .stderr(Stdio::null()).status()
+        });
     }
+}
+
+#[cfg(unix)] // elsewhere an exited child leaves no zombie
+#[test]
+fn refresh_leaves_no_zombie() {
+    let home = env::temp_dir().join(format!("kip-app-test-{}", std::process::id()));
+    fs::create_dir_all(home.join("kip")).unwrap();
+    fs::write(home.join("kip/kip.py"), "echo $$ > \"$KIP_HOME/pid\"; sleep 2").unwrap();
+    // SAFETY: no other test reads or writes the environment
+    unsafe {
+        env::set_var("KIP_HOME", &home);
+        env::set_var("KIP_PYTHON", "sh");
+    }
+    let start = Instant::now();
+    refresh_dashboard();
+    assert!(start.elapsed() < Duration::from_secs(1), "the status loop waited for the refresh");
+    let mut pid = String::new();
+    let listed = |pid: &str| Command::new("ps").args(["-p", pid]).stdout(Stdio::null()).status().unwrap().success();
+    while pid.is_empty() || listed(&pid) {
+        assert!(start.elapsed() < Duration::from_secs(10), "refresh child {pid:?} was never collected");
+        thread::sleep(Duration::from_millis(100));
+        pid = fs::read_to_string(home.join("pid")).unwrap_or_default().trim().to_string();
+    }
+    fs::remove_dir_all(home).unwrap();
 }
 
 /// /api/status's `{"mood": "..", "active": n, "approval": [ids], "blocked": [ids]}`, as receipt.py's json.dumps
