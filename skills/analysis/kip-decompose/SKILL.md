@@ -105,18 +105,23 @@ line on where to start: the first unit, or every parallel unit at once.
 
 ## Recording the plan
 
-The claims column is the task's record, not just a table. Write it into a
-local `kip-receipts` run so verification picks up the same claims, tagged
-with their unit, instead of retyping them:
+The table is the task's record, not just prose. Write its units and claims
+into a local `kip-receipts` run, so the next step can be read from it and
+verification picks up the same claims instead of retyping them:
 
 ```bash
 R=~/.kip/skills/kip-receipts/receipt.py
 python3 $R init --level full                     # the plan's effort; local only, no destination yet
+python3 $R unit 1 --goal "Accept null due dates" --touches invoices/handler.ts migrations/
+python3 $R unit 3 --goal "Render empty dates in PDFs" --touches pdf/invoice.ts --depends 1
 python3 $R claim "POST /invoices accepts null due" --unit 1 --provider api
 python3 $R claim "Blank date renders 'No due date'" --unit 2 --provider frontend
 ```
 
-One `claim` per claim in the table, at the ultra floor (`--level ultra`)
+One `unit` per row, at every level: `--touches` takes the files and folders it
+changes, from the repo's root (a folder not made yet ends in `/`), and
+`--question` what's still open about it. One `claim` per claim in the table,
+at the ultra floor (`--level ultra`)
 where kip-receipts requires it. The run records the code as it is now; once
 work lands, the host's hooks won't let the session end while any of these
 claims is unaddressed. If the user changes the plan, start a new run.
@@ -130,6 +135,50 @@ declare, Kip records those on its own:
 python3 $R ref https://www.notion.so/<page> --kind plan
 python3 $R ref https://www.figma.com/design/<file> --kind design
 ```
+
+## Splitting what's too big
+
+Don't judge a unit's size yourself; ask the record:
+
+```bash
+python3 $R next      # each unit: describe, split, build, wait, join or done, and why
+```
+
+- `describe`: record what's missing about it, then ask again.
+- `split`: cut it into units under it (`2.1`, `2.2` under `2`). Unit 2's own
+  claims stay with it, as what its parts must add up to: they can't be
+  verified until every unit under 2 is.
+- `build` and the rest: leave it.
+
+Repeat until nothing says `describe` or `split`; it stops on its own, and
+until it does, edits to a `split` unit's files are refused
+(`workflow.split`). If splitting a unit would make it worse, keep it whole
+and say why: `receipt.py unit 2 --build "one table, five columns"`.
+
+**A planner per split.** Hand every `split` unit to its own subagent, all of
+them at once, even when you've already read the code and could cut it here:
+the planner reads only its part, and checks your framing of it with fresh
+eyes. Cut a unit yourself only on a host with no subagent tool. The brief:
+
+> Plan unit 2 of receipts run `<run id>`: `<goal>`. It was too big because
+> `<next's reason>`. Its claims: `<claims>`. It touches: `<paths>`.
+> Read that code and what it leans on, then cut the unit into the fewest
+> units that cover it, each verifiable on its own and touching less than
+> unit 2 does. Record them in that run, which already exists:
+> `python3 ~/.kip/skills/kip-receipts/receipt.py unit 2.1 --run <run id> --goal "…" --touches … --depends …`,
+> then `… claim "…" --run <run id> --unit 2.1` for each claim.
+> Change no files, start no run, and leave other units alone. Reply with the
+> units, plus anything you found that makes unit 2's goal or claims wrong.
+
+Read the replies before going on: a planner that found unit 2 is wrong
+changes the plan, not just its part. Show units under units in the same
+table, by id.
+
+**Joining.** When every unit under 2 is done and merged, `next` says `join`:
+re-run unit 2's own claims on the merged code, and review what's between its
+parts (`kip-objection`'s seam review).
+
+## Building it
 
 **Parallel units go in worktrees.** Each unit marked parallel runs in its own
 linked worktree, on its own branch, so units don't step on each other's

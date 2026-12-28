@@ -56,6 +56,12 @@ judge the result. A repo can still change the stage's policy with
 alternatives and all. `workflow.loop`: how long a claim's [fix loop](../skills/verification/kip-receipts/SKILL.md#fix-loops)
 runs before it goes to a person: `attempts` after the first failure and
 `minutes` of wall-clock time since it (default `{"attempts": 3, "minutes": 10}`).
+`workflow.split`: when `receipt.py next` calls for cutting a unit into smaller
+ones: at `claims` claims or `components` components touched (a path's first
+two folders; tests and docs don't count), down to `depth` levels of units (default
+`{"policy": "required", "claims": 4, "components": 3, "depth": 2}`). Its
+`policy` is how hard edits to such a unit's files are held until it's split:
+`required` refuses each one, `nudge` the first, `off` none.
 `workflow.worktree.setup`: a command
 `kip.py worktree new` runs in each new worktree (say `npm ci`), after copying
 the gitignored files `.worktreeinclude` names. And `dashboard.conversation`:

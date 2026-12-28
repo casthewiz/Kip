@@ -57,7 +57,7 @@ def glossary_terms():
     stages = next(ast.literal_eval(n.value) for n in tree.body
                   if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "STAGES")
     verdicts = set()
-    for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("verdict", "rerun_note")):
+    for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("verdict", "waiting", "rerun_note")):
         for r in (n for n in ast.walk(fn) if isinstance(n, ast.Return)):
             head = r.value.values[0] if isinstance(r.value, ast.JoinedStr) else r.value
             if isinstance(head, ast.Constant) and isinstance(head.value, str):
@@ -419,6 +419,8 @@ def main():
                          ({"workflow": {"checks": ["make test"]}}, "workflow.checks must map check names"),
                          ({"workflow": {"checks": {"tests": ""}}}, "workflow.checks.tests must be a command"),
                          ({"workflow": {"worktrees": "always"}}, "workflow.worktrees must be off, nudge or required"),
+                         ({"workflow": {"split": {"policy": "always"}}}, "workflow.split must have a policy"),
+                         ({"workflow": {"split": {"depth": 0}}}, "workflow.split must have a policy"),
                          ({"workflow": {"worktree": "kip"}}, "workflow.worktree must be an object"),
                          ({"dashboard": {"conversation": "no"}}, "dashboard.conversation must be true or false"),
                          ({"setup": {"x": {"about": "a"}}}, "setup.x needs about, run, and requires")]:

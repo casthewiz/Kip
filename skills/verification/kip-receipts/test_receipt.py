@@ -264,6 +264,284 @@ def moods():
             server.wait()
 
 
+def units():
+    """A plan's unit tree: a unit's claims wait for the units under it, whichever run holds them, and `next` says
+    what each unit needs by workflow.split."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp, "plan")
+        (repo / ".kip").mkdir(parents=True)
+        config = repo / ".kip" / "config.json"
+        config.write_text(json.dumps({"workflow": {"stages": [], "worktrees": "off", "skills": None}}))
+        env = {**os.environ, "KIP_RECEIPTS_DIR": str(Path(tmp, "store")), "KIP_HOME": str(Path(tmp, "home")),
+               "KIP_DASHBOARD": "0", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+
+        def sh(*args, ok=True, cwd=repo, **kw):
+            r = subprocess.run(args, cwd=cwd, env=env, capture_output=True, encoding="utf-8", **kw)
+            assert (r.returncode == 0) == ok, f"{args}: exit {r.returncode}\n{r.stdout}{r.stderr}"
+            return (r.stdout + r.stderr).strip()
+
+        def rc(*args, **kw):
+            return sh(sys.executable, str(SCRIPT), *args, **kw)
+
+        def passes(*args, **kw):
+            rc("run", *args, "--", sys.executable, "-c", "", **kw)
+
+        def verdicts(*args):
+            return {line.split(" | ")[0][2:]: line.split(" | ")[-1].rstrip(" |")
+                    for line in rc("render", *args).splitlines() if line.startswith("| c")}
+
+        def calls(**kw):
+            return dict(line.split(" · ")[0].strip().split(" ", 1) for line in rc("next", **kw).splitlines())
+
+        def plan(*claimed):
+            """A new run with a claim per unit named, c1 up."""
+            run = Path(rc("init")).name
+            for u in claimed:
+                rc("claim", f"{u} works", "--unit", u)
+            return run
+
+        sh("git", "init", "-q")
+        sh("git", "add", ".")
+        sh("git", "commit", "-qm", "init")
+
+        # Roll-up. 2 waits for 2.1 and 2.2, 2.1 for 2.1.1; 20 isn't under 2. A unit with no claims holds its parent too.
+        run = plan("2", "2.1", "2.1.1", "2.2", "20")
+        passes("c1", "c2", "c4")
+        assert verdicts() == {"c1": "⏳ waiting on units: 2.1, 2.1.1", "c2": "⏳ waiting on units: 2.1.1",
+                              "c3": "⚠️ unverified", "c4": "✅ verified", "c5": "⚠️ unverified"}, verdicts()
+        rc("unverified", "c3", "needs a device")
+        assert verdicts()["c1"].startswith("⏳"), verdicts()
+        rc("accept", "c3")
+        assert verdicts()["c1"] == verdicts()["c2"] == "✅ verified", verdicts()
+        rc("unit", "2.3")
+        assert verdicts()["c1"] == "⏳ waiting on units: 2.3", verdicts()
+        passes("c5")
+        (repo / "app.py").write_text("1\n")
+        passes("c1", "c2", "c4", "c5")
+        pr = json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr create"}, "cwd": str(repo)})
+        assert "unit 2.3: no claim" in rc("check", "--hook", "pr", input=pr, ok=False)
+        rc("claim", "2.3 works", "--unit", "2.3")
+        passes("c6")
+        assert set(verdicts().values()) == {"✅ verified", "⚠️ unverified: needs a device"}, verdicts()
+        assert "every claim" in rc("check", "--hook", "pr", input=pr)
+        rc("run", "c1", "--", sys.executable, "-c", "raise SystemExit(1)")
+        rc("claim", "2.4 works", "--unit", "2.4")
+        assert verdicts()["c1"].startswith("❌ refuted"), "waiting hid a failure"
+        sh("git", "add", ".")
+        sh("git", "commit", "-qm", "app")
+
+        # Across runs: a claim handed to a unit run waits for sub-units in either run.
+        run = plan("2", "2.1", "3")
+        rc("unit", "3")
+        rc("unit", "2", "--touches", "a/b/c.py", "--depends", "3")
+        tree = Path(tmp, "u2")
+        sh("git", "worktree", "add", "-q", "-b", "u2", str(tree))
+        child = Path(rc("init", "--parent", run, "--unit", "2", cwd=tree)).name
+        passes("c1", cwd=tree)
+        assert verdicts("--run", run)["c1"] == "⏳ waiting on units: 2.1", verdicts("--run", run)
+        passes("c2")
+        assert verdicts("--run", run)["c1"] == "✅ verified", verdicts("--run", run)
+        rc("claim", "deeper", "--unit", "2.5", cwd=tree)
+        assert verdicts("--run", run)["c1"] == verdicts("--run", child)["c1"] == "⏳ waiting on units: 2.5"
+        (repo / "app.py").write_text("2\n")
+        passes("c2", "c3")
+        out = rc("check", "--hook", "pr", input=pr, ok=False)
+        assert f"{child} c2 ⚠️ unverified: deeper" in out and out.count("\n  ") == 1, out
+        time.sleep(1.1)  # evidence is timed to the second: 2.1 was checked after 2's claim, on newer code
+        passes("c2", cwd=tree)
+        assert "c1 🕰️ stale" in rc("check", "--hook", "pr", input=pr, ok=False)
+        passes("c1", cwd=tree)
+        assert "every claim" in rc("check", "--hook", "pr", input=pr)
+        assert json.loads(rc("json", "--run", child))["units"]["2"]["depends"] == []
+
+        # A parent checked before a unit under it was done elsewhere hasn't seen that work: stale until it's re-run.
+        run = plan("2", "2.1", "2.2")
+        passes("c1", "c3")
+        part = Path(tmp, "part")
+        sh("git", "worktree", "add", "-q", "-b", "part", str(part))
+        rc("init", "--parent", run, "--unit", "2.1", cwd=part)
+        (part / "part.py").write_text("1\n")
+        time.sleep(1.1)  # evidence is timed to the second
+        passes("c1", cwd=part)
+        assert verdicts() == {"c1": "🕰️ stale: checked before units under it were done: 2.1", "c2": "✅ verified",
+                              "c3": "✅ verified"}, verdicts()
+        rc("unit", "2")
+        assert calls()["2"].startswith("join"), calls()
+        time.sleep(1.1)
+        passes("c1")
+        assert verdicts()["c1"] == "✅ verified" and calls()["2"] == "done", verdicts()
+
+        # Units are refused when the tree can't hold them, and a refusal changes nothing.
+        run = plan("1")
+        for args, why in ((("2.1",), "no unit 2 "), (("2", "--depends", "9"), "no unit 9 "), (("2..1",), "not a unit id"),
+                          (("1", "--depends", "1"), "would wait on itself"),
+                          (("1", "--touches", str(repo / "app.py")), "from the repo's root")):
+            assert why in rc("unit", *args, ok=False), args
+        rc("unit", "2", "--depends", "1")
+        assert "would wait on itself" in rc("unit", "1", "--depends", "2", ok=False)
+        assert "would wait on itself" in rc("unit", "1.1", "--depends", "2", ok=False), "2 waits on 1, which waits on 1.1"
+        rc("unit", "2", "--goal", "g", "--question", "which db?")
+        rc("unit", "2", "--touches", "x.py")
+        assert "1" not in json.loads(rc("json"))["units"]
+        two = json.loads(rc("json"))["units"]["2"]
+        assert (two["goal"], two["touches"], two["depends"], two["questions"]) == ("g", ["x.py"], ["1"], ["which db?"]), two
+
+        # `next`: each workflow.split rule on its own, then what isn't a split.
+        plan(*"1234567", *"2222")
+        rc("unit", "1", "--touches", "src/a/x.py", "src/y.py", "tests/", "lib/c_test.go", "docs/a.html", "README.md")  # one place
+        rc("unit", "2", "--touches", "src/a/x.py")
+        rc("unit", "3", "--touches", "src/a/x.py", "src/b/", "lib/c.py", "setup.py")
+        rc("unit", "4", "--touches", "")
+        rc("unit", "5", "--touches", "src/a/x.py", "--question", "which db?")
+        rc("unit", "6", "--touches", "src/a/x.py", "--depends", "1")
+        rc("unit", "8")
+        want = {"1": "build", "2": "split: 5 claims", "3": "split: touches 4 components ((root), lib, src/a, src/b)",
+                "4": "split: what it touches is unknown", "5": "split: open question: which db?", "6": "wait: on units 1"}
+        got = calls()
+        assert {u: got[u] for u in want} == want, got
+        assert got["7"].startswith("describe: record what") and got["8"].startswith("describe: it has no claims"), got
+        rc("unit", "5", "--question")
+        rc("unit", "2", "--build", "one table, five columns")
+        passes("c1")
+        got = calls()
+        assert (got["1"], got["5"], got["6"]) == ("done", "build", "build"), got
+        assert got["2"] == "build: 5 claims, but one table, five columns", got
+
+        # What it said is kept once per change, and a split unit joins when the units under it are done.
+        calls()
+        kept = json.loads(rc("json"))["units"]
+        assert [x["action"] for x in kept["2"]["advice"]] == ["split", "build"], kept["2"]
+        assert [x["action"] for x in kept["6"]["advice"]] == ["build"], kept["6"]
+        rc("unit", "3.1", "--touches", "src/a/x.py")
+        rc("claim", "3.1 works", "--unit", "3.1")
+        assert calls()["3"] == "wait: on units 3.1", calls()
+        passes("c12")
+        assert calls()["3"].startswith("join"), calls()
+
+        # Claims a unit run adds count toward its unit, tagged or not.
+        run = plan("1")
+        rc("unit", "1", "--touches", "a.py")
+        sh("git", "worktree", "add", "-q", "-b", "u1", str(Path(tmp, "u1")))
+        rc("init", "--parent", run, "--unit", "1", cwd=Path(tmp, "u1"))
+        for args in ((), ("--unit", "1"), ("--stage", "tidy")):
+            rc("claim", "more", *args, cwd=Path(tmp, "u1"))
+        assert calls()["1"] == "build", calls()
+        rc("claim", "more", cwd=Path(tmp, "u1"))
+        assert calls()["1"] == calls(cwd=Path(tmp, "u1"))["1"] == "split: 4 claims", calls()
+
+        # Splitting ends: at the depth limit and, with a deeper one, at an only sub-unit or one no narrower than its parent.
+        plan("1", "1.1", "1.2", "1.2.1")
+        rc("unit", "1", "--touches", "a.py", "b.py")
+        rc("unit", "1.1", "--touches", "a.py", "--question", "q")
+        assert calls()["1.1"] == "build: open question: q, but units go 2 deep at most", calls()
+        config.write_text(json.dumps({"workflow": {"split": {"depth": 4}}}))
+        assert calls()["1.1"] == "split: open question: q", calls()
+        rc("unit", "1.1", "--touches", "a.py", "b.py")
+        assert calls()["1.1"].endswith("but it's no narrower than unit 1"), calls()
+        rc("unit", "1.2.1")
+        assert calls()["1.2.1"].endswith("but it's all of unit 1.2"), calls()
+
+        # A unit with units under it needs a review of its own before a PR, which doesn't stand in for the branch's.
+        config.write_text(json.dumps({"workflow": {"stages": ["review"], "worktrees": "off", "skills": None}}))
+        sh("git", "commit", "-qam", "stages")  # a worktree made below has them too
+        run = plan("1", "1.1", "2")
+        (repo / "app.py").write_text("3\n")
+        rc("claim", "Review: branch", "--stage", "review", "--unit", "2")
+        passes("c1", "c2", "c3", "c4")
+        out = rc("check", "--hook", "pr", input=pr, ok=False)
+        assert "unit 1: no seam review" in out and out.count("\n  ") == 1, out
+        assert calls()["1"].startswith("join") and calls()["2"] == "done", calls()
+        rc("claim", "Review: seams of 1", "--stage", "review", "--unit", "1")
+        passes("c5")
+        assert "every claim" in rc("check", "--hook", "pr", input=pr) and calls()["1"] == "done", calls()
+        plan("1", "1.1")
+        rc("claim", "Review: seams of 1", "--stage", "review", "--unit", "1")
+        passes("c1", "c2", "c3")
+        assert "review: no claim" in rc("check", "--hook", "pr", input=pr, ok=False)
+        run = plan("1")  # split only in the unit's run
+        rc("claim", "Review: branch", "--stage", "review")
+        passes("c2")
+        sh("git", "worktree", "add", "-q", "-b", "seam", str(Path(tmp, "seam")))
+        child = Path(rc("init", "--parent", run, "--unit", "1", cwd=Path(tmp, "seam"))).name
+        rc("claim", "1.1 works", "--unit", "1.1", cwd=Path(tmp, "seam"))
+        passes("c1", "c2", cwd=Path(tmp, "seam"))
+        assert f"{child} unit 1: no seam review" in rc("check", "--hook", "pr", input=pr, ok=False)
+        rc("claim", "Review: seams of 1", "--stage", "review", "--unit", "1", cwd=Path(tmp, "seam"))
+        passes("c3", cwd=Path(tmp, "seam"))
+        assert "every claim" in rc("check", "--hook", "pr", input=pr)
+        time.sleep(1.1)
+        rc("claim", "1.2 works", "--unit", "1.2")  # split in the plan too: the unit run's seam review speaks for it
+        passes("c3")
+        assert "seam review" not in rc("check", "--hook", "pr", input=pr, ok=False)  # 1's claim is older than 1.2's check
+
+        # workflow.split.policy: an edit waits while every unit that touches its file is to be split, whoever makes it.
+        def gate(path, sid="s", agent=None, kind="general-purpose"):
+            """The edit gate's answer, "" when the edit goes through."""
+            event = {"session_id": sid, "cwd": str(repo), "tool_name": "Write", "tool_input": {"file_path": str(repo / path)},
+                     **({"agent_id": agent, "agent_type": kind} if agent else {})}
+            r = subprocess.run([sys.executable, str(SCRIPT), "check", "--hook", "edit"], cwd=repo, env=env,
+                               input=json.dumps(event), capture_output=True, encoding="utf-8")
+            assert (r.returncode, bool(r.stderr)) in ((0, False), (2, True)), r
+            return r.stderr
+
+        def policy(split, **workflow):
+            config.write_text(json.dumps({"workflow": {"stages": [], "worktrees": "off", "skills": None, "split": split,
+                                                       **workflow}}))
+
+        policy({})
+        run = plan("1", "2", "3", "9")
+        rc("unit", "1", "--touches", "src/a/", "src/new.py", "tests/", "--question", "which db?")
+        rc("unit", "2", "--touches", "src/b/x.py", "tests/")
+        for path in ("src/a/deep/x.py", "src/new.py"):
+            out = gate(path)
+            assert "unit 1 is too big to build in one piece: open question: which db?" in out and run in out, out
+        assert "unit 1 is too big" in gate("src/new.py", agent="a1"), "a subagent went around the plan"
+        for path in ("src/b/x.py", "tests/t.py", "src/ab.py", "README.md", "../outside.py"):
+            assert gate(path) == "", path
+        rc("unit", "3")  # to be split, and nothing says what it touches: a file no unit names may be its own
+        assert "unit 3 is too big" in gate("README.md") and gate("src/b/x.py") == ""
+        rc("unit", "3", "--build", "a spike")
+        rc("unit", "1", "--build", "small enough")
+        assert gate("README.md") == gate("src/a/x.py") == ""
+        rc("unit", "1", "--build", "")
+        assert "unit 1" in gate("src/a/x.py")
+        rc("unit", "1.1", "--touches", "src/a/x.py")
+        rc("claim", "1.1 works", "--unit", "1.1")
+        assert gate("src/a/x.py") == "", "a unit that was split still holds edits"
+        plan("1")
+        rc("unit", "1", "--touches", ".", "--question", "q")
+        assert "unit 1" in gate("any/where.py")
+        passes("c1")
+        assert gate("any/where.py") == "", "a finished unit holds edits"
+        plan("1")
+        rc("unit", "1", "--touches", "a.py", "--question", "q")
+        policy({"policy": "nudge"})
+        assert gate("a.py") and gate("a.py") == "" and gate("a.py", agent="a1") and gate("a.py", agent="a1") == ""
+        policy({"policy": "off"})
+        assert gate("a.py", sid="s2") == ""
+
+        # A subagent's edits wait for its own kip-messy-bun, not one its session or a sibling used. A fork has its
+        # session's context, and the session's decompose is everyone's.
+        policy({}, skills={"decompose": "required", "implement": "required", "tidy": "off"})
+        rc("orphan")
+
+        def used(skill, agent=None):
+            rc("check", "--hook", "tool", input=json.dumps({"session_id": "s", "tool_name": "Skill", "tool_input": {
+                "skill": skill}, **({"agent_id": agent} if agent else {})}))
+
+        assert "kip-decompose" in gate("a.py") and "subagent" not in gate("a.py")
+        used("kip-decompose")
+        used("kip-messy-bun")
+        assert gate("a.py") == gate("a.py", agent="f", kind="fork") == ""
+        out = gate("a.py", agent="a1")
+        assert "kip-messy-bun/SKILL.md" in out and "kip-decompose" not in out, out
+        used("kip-messy-bun", "a1")
+        assert gate("a.py", agent="a1") == "" and gate("a.py", agent="a2")
+        rc("check", "--hook", "end", input=json.dumps({"session_id": "s"}))
+        assert not [p for p in Path(tmp, "store", "nudges").iterdir() if p.name.split(".")[0] == "s"], "nudges left behind"
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         repo = Path(tmp, "demo")
@@ -2213,5 +2491,6 @@ print(receipt.session_states({{"session_id": "s1"}}))"""
 
 if __name__ == "__main__":
     moods()
+    units()
     stop_servers()
     main()

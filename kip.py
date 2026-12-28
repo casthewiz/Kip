@@ -208,6 +208,10 @@ def validate(cfg):
         sys.exit(f"workflow.skills must map {', '.join(ASK)} to off, nudge or required, or to {{\"policy\": …, "
                  "\"alternatives\": {\"<skill>\": {\"instruction\": \"when to pick it\", \"context\": \"…\", "
                  "\"repos\": [\"<repo folder name>\"]}}}")
+    split = cfg.get("workflow", {}).get("split")
+    if not (isinstance(split, dict) and split.get("policy") in POLICIES and
+            all(type(split.get(k)) is int and split[k] > 0 for k in ("claims", "components", "depth"))):
+        sys.exit("workflow.split must have a policy (off, nudge or required) and claims, components and depth above 0")
     worktree = cfg.get("workflow", {}).get("worktree", {})
     if not isinstance(worktree, dict):
         sys.exit("workflow.worktree must be an object, like {\"setup\": \"npm ci\"}")

@@ -48,6 +48,19 @@ current branch against its base.
   touch the user's checkout:
   `git worktree add "${TMPDIR:-/tmp}/objection-<n>" <head sha> --detach`.
 
+**Seam review.** The target can also be a unit with units under it (2, with
+2.1 and 2.2), once its parts are merged and `receipt.py next` says `join`.
+Each part had its own review, so attack only what's between them:
+
+- what one part produces and another consumes (types, events, names, units
+  of measure, null and error cases), read from both sides;
+- files, tables, config and flags more than one part changed;
+- order: what happens when one part is live, or fails, before the other;
+- unit 2's goal and claims: something every part assumed another one did.
+
+Read each part's diff for its edges, not again for its insides. Steps 2-7
+hold; record the result with `--unit 2` as well as `--stage review`.
+
 ## 2. Frame the stakes
 
 Two or three lines, before reading for bugs:

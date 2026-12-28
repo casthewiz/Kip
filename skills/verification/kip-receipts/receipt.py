@@ -7,6 +7,12 @@
                                                             --parent takes over a plan run's claims for unit N
   receipt.py claim "TEXT" [--provider NAME] [--level L] [--unit N] [--stage NAME]
                                                             add a claim, print its id
+  receipt.py unit ID [--goal TEXT] [--touches PATH...] [--depends ID...] [--question TEXT...] [--build REASON]
+                                                            record a unit of the plan (2.1 is under 2), or change
+                                                            the fields given; --build keeps `next` from splitting it
+  receipt.py next                                           what each unit needs now: describe, split, build, wait,
+                                                            join or done, and why (workflow.split's policy holds
+                                                            edits in a unit to split)
   receipt.py run CLAIM... [--red] [--static] [--collect DIR] [--label TEXT] [--replace] [-- CMD ...]
                                                             run CMD (a required check's own command if omitted),
                                                             record the result, attach media from DIR
@@ -575,14 +581,20 @@ def cmd_init(a):
             rec["claims"].append(new_claim(cid, c["text"], unit=c["unit"], provider=c["provider"], level=c["level"],
                                            stage=c["stage"], delegated_from={"run": plan["id"], "claim": c["id"]}))
             c["delegated"] = {"run": rid, "claim": cid}
+        if a.unit in plan.get("units", {}):  # what it waited on is the plan's to order, and it has started
+            rec["units"] = {a.unit: {**plan["units"][a.unit], "depends": [], "advice": []}}
         write()
     print(d)
 
 
+def not_finished(rec):
+    if rec.get("finished"):
+        sys.exit(f"run {rec['id']} is finished (its work is on the base branch); start a new one with `receipt.py init`")
+
+
 def cmd_claim(a):
     with mutate(adding_to(a)) as rec:
-        if rec.get("finished"):
-            sys.exit(f"run {rec['id']} is finished (its work is on the base branch); start a new one with `receipt.py init`")
+        not_finished(rec)
         cid = f"c{len(rec['claims']) + 1}"
         rec["claims"].append(new_claim(cid, a.text, unit=a.unit, provider=a.provider, level=a.level, stage=a.stage))
     print(cid)
@@ -591,6 +603,207 @@ def cmd_claim(a):
 def new_claim(cid, text, **fields):
     return {"id": cid, "text": text, "unit": None, "provider": None, "level": None, "stage": None, "session": writer(),
             **fields, "evidence": [], "files": [], "unverified": None}
+
+
+def unit_ids(rec):
+    """The plan's units, recorded or only named by a claim, each before the units under it: 2, 2.1, 10."""
+    ids = {*rec.get("units", {}), *(str(c["unit"]) for c in rec["claims"] if c.get("unit"))}
+    return sorted(ids, key=lambda u: [(0, int(s), "") if s.isdecimal() else (1, 0, s) for s in u.split(".")])
+
+
+def under(rec, unit):
+    return [u for u in unit_ids(rec) if u.startswith(f"{unit}.")]
+
+
+def settled(rec, unit):
+    """Every claim of the unit itself is verified, or the user accepted it as unverified. A unit with no claims
+    is settled only by the units under it, which its callers check too."""
+    claims = [c for c in rec["claims"] if str(c.get("unit")) == unit]
+    return all(words(v) == "verified" or words(v) == "unverified" and (delegate(c) or (c,))[0].get("accepted")
+               for c in claims for v in [verdict(c, rec)]) and bool(claims or under(rec, unit))
+
+
+def unsettled(rec, units):
+    return [u for u in units if not settled(rec, u)]
+
+
+def unit_runs(claims):
+    """The unit runs these claims were handed to, each once."""
+    return list({to[1]["id"]: to[1] for to in map(delegate, claims) if to}.values())
+
+
+def unseamed(rec):
+    """Units with units under them that no review claim of their own covers, here or in the run they were handed to,
+    when the run needs a review stage."""
+    seen = {str(c.get("unit")) for r in [rec, *unit_runs(rec["claims"])] for c in r["claims"] if c.get("stage") == "review"}
+    return [u for u in unit_ids(rec) if "review" in rec.get("stages", []) and u not in seen and under(rec, u)]
+
+
+def needs(rec, unit):
+    """Every unit that has to settle before this one can: its dependencies, the units under it, and theirs."""
+    seen, todo = set(), [unit]
+    while todo:
+        u = todo.pop()
+        more = {*rec.get("units", {}).get(u, {}).get("depends", []), *under(rec, u)} - seen
+        seen |= more
+        todo += more
+    return seen
+
+
+def cmd_unit(a):
+    if not re.fullmatch(r"[\w-]+(\.[\w-]+)*", a.id):
+        sys.exit(f"not a unit id: {a.id} (like 2, or 2.1 for a unit under 2)")
+    if any(Path(p).is_absolute() for p in a.touches or []):
+        sys.exit("--touches takes paths from the repo's root, like src/api/users.py")
+    with mutate(adding_to(a)) as rec:
+        not_finished(rec)
+        parent = a.id.rpartition(".")[0]
+        missing = [u for u in [parent, *(a.depends or [])] if u and u not in unit_ids(rec)]
+        if missing:
+            sys.exit(f"no unit {', '.join(missing)} in run {rec['id']}; record it first (`receipt.py unit {missing[0]}`)")
+        u = rec.setdefault("units", {}).setdefault(
+            a.id, {"goal": None, "touches": [], "depends": [], "questions": [], "build": None, "advice": []})
+        given = {"goal": a.goal, "touches": a.touches and [p for p in a.touches if p.strip()],
+                 "depends": a.depends, "questions": a.question, "build": a.build}
+        u.update({k: v for k, v in given.items() if v is not None})
+        if a.id in needs(rec, a.id):
+            sys.exit(f"unit {a.id} would wait on itself through {', '.join(u['depends'])}")
+    print(a.id)
+
+
+# Tests and docs go along with whatever they cover: counting them, most landed changes would read as spread out
+ALONGSIDE = re.compile(r"(^|/)(tests?|__tests__|spec|e2e|fixtures?|docs?)(/|$)|(^|/)test_[^/]*$|[._-](test|spec)\.[^/]+$|\.md$")
+
+
+def components(paths):
+    """The parts of the repo these paths are in, tests and docs left out: each one's folder down to two levels, as
+    kip-discovery groups them, and none inside another."""
+    def part(path):
+        folder = path.endswith("/") or Path(here()[1] or ".", path).is_dir()
+        return "/".join((Path(path) if folder else Path(path).parent).parts[:2]) or "(root)"
+    parts = {part(p) for p in paths if not ALONGSIDE.search(p)}
+    return sorted(p for p in parts if not any(p.startswith(f"{q}/") for q in parts))
+
+
+def unit_claims(rec, unit):
+    """What the unit promises: its claims, and those its unit run added since taking it over (often untagged)."""
+    mine = [c for c in rec["claims"] if str(c.get("unit") or rec.get("unit")) == unit
+            and not (c.get("stage") or c.get("check"))]
+    return mine + [c for r in unit_runs(mine) for c in unit_claims(r, unit) if not c.get("delegated_from")]
+
+
+def too_big(rec, unit):
+    """workflow.split's reasons to cut the unit into smaller ones."""
+    limit, u, n = kip.load()["workflow"]["split"], rec["units"][unit], len(unit_claims(rec, unit))
+    parts = components(u["touches"])
+    return [why for hit, why in (
+        (n >= limit["claims"], f"{n} claims"),
+        (len(parts) >= limit["components"], f"touches {len(parts)} components ({', '.join(parts)})"),
+        (not u["touches"], "what it touches is unknown"),
+        (u["questions"], f"open question: {'; '.join(u['questions'])}")) if hit]
+
+
+def keep_whole(rec, unit):
+    """Why the unit is built as it is even when it's too big, so splitting always ends; None when it can be split."""
+    units, parent = rec["units"], unit.rpartition(".")[0]
+    depth = kip.load()["workflow"]["split"]["depth"]
+    if units[unit]["build"]:
+        return units[unit]["build"]
+    if len(unit.split(".")) >= depth:
+        return f"units go {depth} deep at most"
+    if parent and [u for u in under(rec, parent) if u.rpartition(".")[0] == parent] == [unit]:
+        return f"it's all of unit {parent}"
+    wider = units.get(parent, {}).get("touches")
+    if wider and not 0 < len(units[unit]["touches"]) < len(wider):
+        return f"it's no narrower than unit {parent}"
+    return None
+
+
+def advice(rec, unit):
+    """(action, why): what a unit needs now, from what the run records and nothing the agent judges here."""
+    below = under(rec, unit)
+    open_ = unsettled(rec, below)
+    if not open_ and settled(rec, unit) and unit not in unseamed(rec):
+        return "done", ""
+    if below:
+        return ("wait", f"on units {', '.join(open_)}") if open_ else \
+            ("join", "check its own claims on the merged work, and review the seams between its parts")
+    if unit not in rec.get("units", {}):
+        return "describe", f"record what it touches (`receipt.py unit {unit} --touches …`)"
+    if not unit_claims(rec, unit):
+        return "describe", f"it has no claims (`receipt.py claim \"…\" --unit {unit}`)"
+    big, whole = "; ".join(too_big(rec, unit)), keep_whole(rec, unit)
+    if big and not whole:
+        return "split", big
+    waits = unsettled(rec, rec["units"][unit]["depends"])
+    if waits:
+        return "wait", f"on units {', '.join(waits)}"
+    return "build", f"{big}, but {whole}" if big else ""
+
+
+def splits_due(rec, paths):
+    """{unit: why} for the units to split before these files are edited: a file waits only when every unit that
+    touches it needs a split, or when none is known to and the ones that don't say what they touch do."""
+    units, top = rec.get("units", {}), os.path.realpath(here()[1])
+    leaves = [u for u in units if not under(rec, u)]
+    out = {}
+    for p in paths:
+        rel = Path(os.path.relpath(os.path.realpath(p), top)).as_posix()
+        if rel.startswith("../"):
+            continue
+        mine = [u for u in leaves if any(t in (".", rel) or rel.startswith(f"{t}/")
+                                         for t in (Path(t).as_posix() for t in units[u]["touches"]))] or \
+            [u for u in leaves if not units[u]["touches"]]
+        why = {u: "; ".join(too_big(rec, u)) for u in mine if not keep_whole(rec, u)}
+        # advice() may judge evidence against the whole tree, so it's asked last
+        if mine and len(why) == len(mine) and all(why.values()) and all(advice(rec, u)[0] == "split" for u in mine):
+            out.update(why)
+    return out
+
+
+def split_gate(hook, paths):
+    """workflow.split's policy for an edit: what to split first, or "" to let it through. It reads the branch's
+    run, so whoever edits, session or subagent, is held to the same plan."""
+    if not db().execute(  # this runs on every edit: no git call, which config needs too, until an open run has units
+            f"SELECT 1 FROM runs WHERE {OPEN_RUN} AND json_extract(data, '$.units') IS NOT NULL LIMIT 1").fetchone():
+        return ""
+    policy = kip.load()["workflow"]["split"]["policy"]
+    d = branch_run() if policy != "off" else None
+    rec = load(d) if d else None
+    if not rec or rec.get("finished") or rec.get("orphaned"):
+        return ""
+    due = splits_due(rec, paths)
+    if policy == "nudge":
+        name = f"{session_id(hook)}.{hook.get('agent_id')}.split"
+        due = {u: why for u, why in due.items() if session_id(hook) and not (NUDGES / f"{name}-{u}").exists()}
+        for u in due:
+            nudge_once(f"{name}-{u}")
+    return "\n".join(
+        f"kip: unit {u} is too big to build in one piece: {why}. Give it to a planner subagent to cut into units under "
+        f"it, in run {rec['id']} (the brief is in kip-decompose, \"Splitting what's too big\"; a subagent reports this "
+        f"back instead), or keep it whole and say why: `receipt.py unit {u} --build \"…\"` (workflow.split)."
+        for u, why in due.items())
+
+
+def cmd_next(a):
+    """Print each unit's advice, and keep each split-or-build call on its unit, to compare with how it turned out."""
+    d = run_dir(a)
+    rec = load(d)
+    calls = {u: advice(rec, u) for u in unit_ids(rec)}
+    if not calls:
+        return print("no units in this run; record them with `receipt.py unit`")
+    for u, (action, why) in calls.items():
+        goal = rec.get("units", {}).get(u, {}).get("goal")
+        print("  " * u.count(".") + f"{u} {action}" + (f": {why}" if why else "") + (f" · {goal}" if goal else ""))
+    if rec.get("finished") or rec.get("orphaned"):
+        return
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    with mutate(d) as fresh:
+        for u, entry in fresh.get("units", {}).items():
+            action, why = calls.get(u, ("", ""))
+            last = entry["advice"][-1] if entry["advice"] else {}
+            if action in ("split", "build") and (last.get("action"), last.get("why")) != (action, why):
+                entry["advice"].append({"at": now, "action": action, "why": why})
 
 
 def not_a_check(c, how):
@@ -984,14 +1197,40 @@ def not_delegated(c):
         sys.exit(f"{c['id']} was handed to run {d[1]['id']} as {d[0]['id']}; record it there (`--run {d[1]['id']}`)")
 
 
+def last_passes(c):
+    """The latest run of each check behind a passing claim, in whichever run holds its evidence."""
+    to = delegate(c)
+    if to:
+        return last_passes(to[0])
+    return list({check_key(e): e for e in c["evidence"]
+                 if e["phase"] == "green" and not (e.get("retired") or e.get("superseded"))}.values())
+
+
+def waiting(c, rec):
+    """What a passing claim reads instead of verified while a unit under its own isn't settled, or was checked
+    since on other code, which this claim hasn't seen; None otherwise.
+    messy-bun: goes by time, so a re-run before the unit is merged passes; compare commits if that happens.
+    Each level is judged again per level above it: fine at workflow.split's depth, slow in a 15-deep chain."""
+    below = under(rec, c["unit"]) if c.get("unit") else []
+    open_ = unsettled(rec, below)
+    if open_:
+        return f"⏳ waiting on units: {', '.join(open_)}"
+    parts = [(str(x["unit"]), e) for x in rec["claims"] if str(x.get("unit")) in below for e in last_passes(x)]
+    newer = sorted({u for mine in last_passes(c) for u, e in parts
+                    if e["at"] > mine["at"] and e.get("tree") != mine.get("tree")})
+    return f"🕰️ stale: checked before units under it were done: {', '.join(newer)}" if newer else None
+
+
 def verdict(c, rec):
     """The latest run of each check decides it, and a fix loop's latest attempt supersedes its earlier ones.
     A failure clears only when the same check passes on changed code, which also shows the check can fail; a
     different check that replaced it must show that itself (--red), unless the failed run never started.
-    A retired check's runs don't count. A delegated claim's verdict is its unit run's."""
+    A retired check's runs don't count. A delegated claim's verdict is its unit run's. A unit's claims can't be
+    verified before the units under it are settled."""
     handed_to = delegate(c)
     if handed_to:
-        return verdict(*handed_to)
+        v = verdict(*handed_to)
+        return words(v) == "verified" and waiting(c, rec) or v
     level = c.get("level") or rec["level"]
     ev = [e for e in c["evidence"] if not e.get("retired")]
     runs = {}
@@ -1037,6 +1276,9 @@ def verdict(c, rec):
         return "🗣️ self-reported: an observation with nothing attached"
     if level == "ultra" and not shown:
         return "🧪 falsifiability not shown"
+    held = waiting(c, rec)
+    if held:
+        return held
     return "✅ verified"
 
 
@@ -1359,10 +1601,14 @@ def words(v):
     return v.split(" ", 1)[1]
 
 
+def seams(rec):
+    return [f"unit {u}: no seam review (`receipt.py claim \"…\" --unit {u} --stage review`)" for u in unseamed(rec)]
+
+
 def blocking(rec, pr=False):
     """What keeps work from being done: claims nobody addressed or whose evidence is stale, required
     checks that haven't passed and, before a PR, refuted claims, workflow stages (tidy, review)
-    with no claim, or no claims at all."""
+    with no claim, units with no claim, joined units with no seam review, or no claims at all."""
     def open_(c, v):
         return (not c["evidence"] and not c["unverified"]) or words(v).startswith(STALE) or \
             (c.get("check") and words(v) != "verified") or (pr and words(v).startswith(FAILING)) or \
@@ -1370,8 +1616,17 @@ def blocking(rec, pr=False):
     out = [f"{c['id']} {v}: {c['text']}" for c in rec["claims"] for v in [verdict(c, rec)]
            if open_((delegate(c) or (c,))[0], v)]
     if pr:
-        have = {c.get("stage") for c in rec["claims"]}
+        have = {c.get("stage") for c in rec["claims"]  # a seam review covers only what's between a unit's parts
+                if not (c.get("stage") == "review" and c.get("unit") and under(rec, c["unit"]))}
         out += [f"{s}: no claim (`receipt.py claim \"…\" --stage {s}`)" for s in rec.get("stages", []) if s not in have]
+        out += [f"unit {u}: no claim (`receipt.py claim \"…\" --unit {u}`)" for u in rec.get("units", {})
+                if not any(str(c.get("unit")) == u for c in rec["claims"]) and not under(rec, u)]
+        out += seams(rec)
+        for run in unit_runs(rec["claims"]):
+            below = under(run, str(run.get("unit")))  # units only the unit's run knows of: nothing here speaks for them
+            if below:
+                out += [f"{run['id']} {line}" for line in seams(run) + blocking(
+                    {**run, "stages": [], "claims": [c for c in run["claims"] if str(c.get("unit")) in below]}, pr=True)]
         if not rec["claims"]:
             out.append("no claims: record what the branch does (`receipt.py claim \"…\"`) and back each with evidence")
     return out
@@ -1417,7 +1672,9 @@ def use_a_worktree(where):
             "(`claude --worktree`, EnterWorktree, a Grok Build or Codex worktree), then make the change there.")
 
 
-NUDGES = ROOT / "nudges"  # <session id>: nudged once off a main checkout; <session id>.<stage>: that skill is settled
+# <session id>: nudged once off a main checkout; <session id>[.<agent id>].<stage>: that skill is settled;
+# <session id>.<agent id or None>.split-<unit>: nudged once to split that unit
+NUDGES = ROOT / "nudges"
 
 
 def nudge_once(name):
@@ -1430,8 +1687,9 @@ def nudge_once(name):
 
 def edit_gate(hook):
     """(blocked, message) for a file edit in a repo, or each file a Codex patch touches: the main checkout's files
-    are worktree work under workflow.worktrees, and workflow.skills' decompose and implement skills come first. One
-    git call decides a file outside a repo; one in a linked worktree adds none once those skills are used."""
+    are worktree work under workflow.worktrees, workflow.skills' decompose and implement skills come first, and a
+    unit workflow.split calls too big is split first. One git call decides a file outside a repo; one in a linked
+    worktree adds none once those skills are used, unless an open run has units."""
     ti = tool_input(hook)
     command = str(ti.get("command") or "")
     # Codex's apply_patch tool, or the same patch run through its shell (`apply_patch <<'EOF'`); relative paths are
@@ -1439,7 +1697,8 @@ def edit_gate(hook):
     paths = PATCH_FILE.findall(command) if hook.get("tool_name") == "apply_patch" or "*** Begin Patch" in command \
         else [ti.get("file_path") or ti.get("notebook_path")]
     in_repo, blocked, msg = False, False, ""
-    for path in [os.path.abspath(p) for p in paths if p]:  # before a chdir below moves what a relative one means
+    paths = [os.path.abspath(p) for p in paths if p]  # before a chdir below moves what a relative one means
+    for path in paths:
         folder = Path(path).parent
         while not folder.is_dir():
             folder = folder.parent
@@ -1456,7 +1715,13 @@ def edit_gate(hook):
                 blocked, msg = True, use_a_worktree(path) + (
                     " This is a nudge, once a session: retrying edits here anyway." if policy == "nudge" else "")
                 break
-    return with_due(skills_due(hook, ("decompose", "implement")), blocked, msg) if in_repo else (False, "")
+    if not in_repo:
+        return False, ""
+    due = skills_due(hook, ("decompose", "implement"))
+    if not (blocked or due):
+        msg = split_gate(hook, paths)
+        blocked = bool(msg)
+    return with_due(due, blocked, msg)
 
 
 
@@ -1475,9 +1740,15 @@ def session_events(sid):
                     yield e
 
 
-def session_skills(sid):
-    """The skills a session has used, from the event log."""
-    return {used_skill(str(e.get("tool")), str(e.get("input") or "")) for e in session_events(sid) if e.get("hook") == "tool"}
+def session_skills(sid, agent=None):
+    """The skills a session has used, its subagents' included, or only one subagent's, from the event log."""
+    return {used_skill(str(e.get("tool")), str(e.get("input") or "")) for e in session_events(sid)
+            if e.get("hook") == "tool" and agent in (None, e.get("agent"))}
+
+
+def fresh_agent(hook):
+    """The subagent a hook fired in, when it started without what its session has read; a fork has its context."""
+    return None if hook.get("agent_type") == "fork" else hook.get("agent_id")
 
 
 def keep_refs(sid):
@@ -1502,29 +1773,33 @@ def keep_refs(sid):
 def skills_due(hook, stages):
     """What this session still owes of workflow.skills' stages: a required skill until it's used, a nudged one once.
     Kip's skill or an alternative this machine allows in this repo settles it. A stage settled (used, or nudged)
-    gets a nudge file, so later edits skip the log; config is read only once Kip's skill is missing."""
+    gets a nudge file, so later edits skip the log; config is read only once Kip's skill is missing. A subagent
+    builds by a skill it read itself; the session's plan is its plan too."""
     sid = session_id(hook)
-    todo = [s for s in stages if sid and not (NUDGES / f"{sid}.{s}").exists()]
+    agents = {"implement": fresh_agent(hook)}
+    name = {s: ".".join(filter(None, [sid, agents.get(s), s])) for s in stages}
+    todo = [s for s in stages if sid and not (NUDGES / name[s]).exists()]
     if not todo:
         return ""
-    used = session_skills(sid)
+    used = {s: session_skills(sid, agents.get(s)) for s in todo}
     for s in todo:
-        if SKILL_OF[s] in used:
-            nudge_once(f"{sid}.{s}")
-    todo = [s for s in todo if SKILL_OF[s] not in used]
+        if SKILL_OF[s] in used[s]:
+            nudge_once(name[s])
+    todo = [s for s in todo if SKILL_OF[s] not in used[s]]
     if not todo:
         return ""
     cfg = kip.load().get("workflow", {}).get("skills", {})
     asks = []
     for s in todo:
         policy, alts = kip.stage_skill(cfg.get(s), repo_name())
-        if used & set(alts):
-            nudge_once(f"{sid}.{s}")
+        if used[s] & set(alts):
+            nudge_once(name[s])
         elif policy in ("nudge", "required"):
             if policy == "nudge":
-                nudge_once(f"{sid}.{s}")
+                nudge_once(name[s])
             asks.append(kip.ASK[s] + "".join(f" or `/{a}`" for a in alts)
-                        + (" (workflow.skills alternatives: pick by their instruction)" if alts else ""))
+                        + (" (workflow.skills alternatives: pick by their instruction)" if alts else "")
+                        + (f" in this subagent (or read ~/.kip/skills/{SKILL_OF[s]}/SKILL.md)" if agents.get(s) else ""))
     return f"kip: run {' and '.join(asks)} first (workflow.skills)." if asks else ""
 
 
@@ -1827,7 +2102,7 @@ def append_event(payload, **fields):
     """One line in the event log for a host hook's payload; a failure here never touches the gate or the tool call."""
     try:
         e = {"at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-             "session": session_id(payload),
+             "session": session_id(payload), **({"agent": payload["agent_id"]} if payload.get("agent_id") else {}),
              "host": HOST or ("grok-build" if "workspace_roots" in payload else "claude"), **fields}
         EVENTS.mkdir(parents=True, exist_ok=True)
         with open(EVENTS / f"{e['at'][:10]}.jsonl", "a", encoding="utf-8") as f:
@@ -1910,8 +2185,8 @@ def ensure_server():
 def session_end(hook):
     stop_servers(hook)
     if session_id(hook):
-        for name in [session_id(hook)] + [f"{session_id(hook)}.{s}" for s in SKILL_OF]:
-            (NUDGES / name).unlink(missing_ok=True)
+        for p in [NUDGES / session_id(hook), *NUDGES.glob(f"{session_id(hook)}.*")]:
+            p.unlink(missing_ok=True)
 
 
 def stop_servers(hook):
@@ -2577,6 +2852,18 @@ def main():
     s.add_argument("--unit", help="the kip-decompose unit this claim belongs to")
     s.add_argument("--stage", help="the workflow stage this claim covers (tidy, review); a PR needs one per stage")
     s.set_defaults(fn=cmd_claim)
+
+    s = sub.add_parser("unit", parents=[common])
+    s.add_argument("id", help="like 2, or 2.1 for a unit under 2")
+    s.add_argument("--goal", help="the behavior it adds or changes, in one line")
+    s.add_argument("--touches", nargs="*", metavar="PATH", help="repo paths it changes; end a folder not made yet with /")
+    s.add_argument("--depends", nargs="*", metavar="ID", help="units that must settle first")
+    s.add_argument("--question", nargs="*", metavar="TEXT", help="what's still open about it; none clears them")
+    s.add_argument("--build", metavar="REASON", help="build it as it is, even if it's big enough to split")
+    s.set_defaults(fn=cmd_unit)
+
+    s = sub.add_parser("next", parents=[common])
+    s.set_defaults(fn=cmd_next)
 
     s = sub.add_parser("run", parents=[common])
     s.add_argument("claims", nargs="+", metavar="CLAIM", help="one or more claims this command is evidence for")
